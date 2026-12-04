@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 本地一键启动：Docker PostgreSQL + 后端(uv) + 充值端 web(vite) + 管理端 admin(vite)
+# 本地一键启动：Docker PostgreSQL + 后端(uv) + 接码端 web(vite) + 管理端 admin(vite)
 # 用法：
 #   ./dev.sh          启动（幂等，可重复执行）
 #   ./dev.sh stop     停止所有
@@ -83,7 +83,7 @@ start_backend(){
   ( cd "$ROOT/backend" && uv sync >/dev/null 2>&1 ) || { err "uv sync 失败"; exit 1; }
   info "启动后端 :${BACKEND_PORT} …"
   ( cd "$ROOT/backend" && nohup uv run askwhy-center > "$LOG_DIR/backend.log" 2>&1 & )
-  for _ in $(seq 1 30); do curl -s "http://127.0.0.1:${BACKEND_PORT}/api/askwhy/health" 2>/dev/null | grep -q '"ok":true' && { ok "后端已就绪"; return; }; sleep 1; done
+  for _ in $(seq 1 30); do curl -s "http://127.0.0.1:${BACKEND_PORT}/api/sms/health" 2>/dev/null | grep -q '"ok":true' && { ok "后端已就绪"; return; }; sleep 1; done
   err "后端未就绪，看日志：$LOG_DIR/backend.log"; tail -15 "$LOG_DIR/backend.log"; exit 1
 }
 
@@ -110,7 +110,7 @@ start_all(){
   local token; token="$(grep -E '^ASKWHY_ADMIN_TOKEN=' "$ROOT/backend/.env" | head -1 | cut -d= -f2-)"
   echo
   ok "全部启动完成"
-  echo "  充值端(客户) : http://127.0.0.1:${WEB_PORT}"
+  echo "  接码端(客户) : http://127.0.0.1:${WEB_PORT}"
   echo "  管理端       : http://127.0.0.1:${ADMIN_PORT}   口令: ${token}"
   echo "  后端 API     : http://127.0.0.1:${BACKEND_PORT}"
   echo "  日志目录     : $LOG_DIR （./dev.sh logs 跟踪后端）"

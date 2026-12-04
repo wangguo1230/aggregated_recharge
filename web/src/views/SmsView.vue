@@ -2,7 +2,7 @@
   <section class="submit-workbench">
     <div class="submit-hero">
       <div>
-        <p class="eyebrow">10666 Recharge</p>
+        <p class="eyebrow">10666 SMS</p>
         <h2>{{ t('sms.heroTitle') }}</h2>
       </div>
       <div class="submit-hero__meter">
@@ -69,6 +69,7 @@
 
         <!-- Step 2: 接收短信 -->
         <div v-else class="submit-review">
+          <el-alert v-if="errorMessage" :title="errorMessage" type="error" :closable="false" show-icon />
           <div class="review-grid">
             <div>
               <span>{{ t('sms.phone') }}</span>
@@ -118,7 +119,7 @@
             <el-button v-else type="primary" loading disabled>{{ t('sms.listeningS', { s: countdown }) }}</el-button>
             <el-button v-if="listening" @click="stopListening">{{ t('sms.stop') }}</el-button>
             <el-button v-if="latestCode" type="success" plain @click="copyText(latestCode)">{{ t('sms.copyCode') }}</el-button>
-            <el-button :disabled="listening" @click="resetAll">{{ t('sms.changeCard') }}</el-button>
+            <el-button @click="resetAll">{{ t('sms.changeCard') }}</el-button>
           </div>
         </div>
       </main>
@@ -128,7 +129,7 @@
 
 <script setup lang="ts">
 import { ElMessage } from 'element-plus';
-import { computed, onBeforeUnmount, ref } from 'vue';
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { fetchSms, verifySmsCard, type SmsCard } from '../api/sms';
 import BrandLogo from '../components/BrandLogo.vue';
@@ -141,7 +142,7 @@ interface SmsMessage {
   content: string;
 }
 
-// 自动监听：每隔 POLL_INTERVAL 查一次，最长等待 WAIT_SECONDS。
+// 上一次查询结束后再等待 POLL_INTERVAL，整个监听受实际截止时间限制。
 const POLL_INTERVAL = 4000;
 const WAIT_SECONDS = 120;
 
@@ -149,24 +150,31 @@ const cardCode = ref('');
 const card = ref<SmsCard | null>(null);
 const verifying = ref(false);
 const currentStep = ref(0);
+const errorMessage = ref('');
+let verifyId = 0;
+let verifyController: AbortController | undefined;
 
 // 仅保存「收到的有效短信」，按内容去重；暂无短信不入列表。
 const messages = ref<SmsMessage[]>([]);
 const seen = new Set<string>();
 const listening = ref(false);
 const countdown = ref(0);
-let pollTimer: ReturnType<typeof setInterval> | undefined;
+let pollTimer: ReturnType<typeof setTimeout> | undefined;
 let countdownTimer: ReturnType<typeof setInterval> | undefined;
+let pollController: AbortController | undefined;
+let roundId = 0;
+let deadline = 0;
 
 const activeStep = computed(() => currentStep.value);
-const latestCode = computed(() => messages.value.find((m) => m.code)?.code || '');
+const latestCode = computed(() => messages.value[0]?.code || '');
 
 const stepEyebrow = computed(() => `Step ${String(activeStep.value + 1).padStart(2, '0')}`);
 const stepTitle = computed(() => (activeStep.value === 0 ? t('sms.step1Title') : t('sms.step2Title')));
 const statusText = computed(() => {
   if (listening.value) return t('sms.statusListening', { s: countdown.value });
+  if (errorMessage.value) return t('sms.statusFailed');
   if (latestCode.value) return t('sms.statusGot');
-  return messages.value.length ? t('sms.statusWaiting') : t('sms.statusNone');
+  return messages.value.length ? t('sms.statusReceived') : t('sms.statusNone');
 });
 const progressValue = computed(() => {
   if (activeStep.value === 0) return card.value ? 50 : 14;
@@ -175,38 +183,71 @@ const progressValue = computed(() => {
 });
 const stepTagText = computed(() => {
   if (activeStep.value === 0) return card.value ? card.value.phone : t('sms.pendingVerify');
-  if (latestCode.value) return t('sms.codeIs', { code: latestCode.value });
   if (listening.value) return t('sms.listening');
+  if (errorMessage.value) return t('sms.statusFailed');
+  if (latestCode.value) return t('sms.codeIs', { code: latestCode.value });
   return messages.value.length ? t('sms.receivedTag') : t('sms.pendingTag');
 });
 const stepTagType = computed(() => {
   if (activeStep.value === 0) return card.value ? 'success' : 'info';
-  if (latestCode.value) return 'success';
   if (listening.value) return 'warning';
+  if (errorMessage.value) return 'danger';
+  if (latestCode.value) return 'success';
   return messages.value.length ? 'warning' : 'info';
 });
 
 async function handleVerify() {
+  if (verifying.value) return;
   if (!cardCode.value) {
     ElMessage.warning(t('sms.enterCard'));
     return;
   }
+  const submittedCode = cardCode.value;
+  const id = ++verifyId;
+  const controller = new AbortController();
+  verifyController = controller;
   verifying.value = true;
   try {
-    card.value = await verifySmsCard(cardCode.value);
+    const verified = await verifySmsCard(submittedCode, controller.signal);
+    if (id !== verifyId || controller.signal.aborted || cardCode.value !== submittedCode) return;
+    card.value = verified;
     resetMessages();
     currentStep.value = 1;
     ElMessage.success(t('sms.verifyOk'));
   } catch (error) {
-    ElMessage.error((error as Error).message);
+    if (id === verifyId && !controller.signal.aborted) ElMessage.error((error as Error).message);
   } finally {
-    verifying.value = false;
+    if (id === verifyId) {
+      verifying.value = false;
+      verifyController = undefined;
+    }
   }
 }
 
-async function pollOnce() {
+function isCurrentRound(id: number, code: string) {
+  return listening.value && id === roundId && card.value?.code === code;
+}
+
+function updateCountdown() {
+  countdown.value = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+  if (listening.value && countdown.value === 0) {
+    stopListening();
+    ElMessage.info(t('sms.roundTimeout'));
+  }
+}
+
+async function pollOnce(id: number, code: string) {
+  if (!isCurrentRound(id, code)) return;
+  updateCountdown();
+  if (!isCurrentRound(id, code)) return;
+  const controller = new AbortController();
+  pollController = controller;
   try {
-    const result = await fetchSms(cardCode.value);
+    const result = await fetchSms(code, controller.signal);
+    if (!isCurrentRound(id, code) || controller.signal.aborted) return;
+    updateCountdown();
+    if (!isCurrentRound(id, code)) return;
+    if (result.phone !== card.value?.phone) throw new Error(t('sms.phoneMismatch'));
     const content = result.content.trim();
     // 仅在收到「未见过」的有效短信时入列表并结束本轮监听。
     if (result.hasSms && content && !seen.has(content)) {
@@ -220,32 +261,37 @@ async function pollOnce() {
       ElMessage.success(result.code ? t('sms.gotCode', { code: result.code }) : t('sms.gotSms'));
     }
   } catch (error) {
+    if (!isCurrentRound(id, code) || controller.signal.aborted) return;
+    errorMessage.value = (error as Error).message;
     stopListening();
-    ElMessage.error((error as Error).message);
+    ElMessage.error(errorMessage.value);
+  } finally {
+    if (pollController === controller) pollController = undefined;
+    if (isCurrentRound(id, code)) {
+      pollTimer = setTimeout(() => void pollOnce(id, code), POLL_INTERVAL);
+    }
   }
 }
 
 function startListening() {
-  if (listening.value) return;
+  if (listening.value || !card.value?.code) return;
+  const code = card.value.code;
+  const id = ++roundId;
+  errorMessage.value = '';
   listening.value = true;
+  deadline = Date.now() + WAIT_SECONDS * 1000;
   countdown.value = WAIT_SECONDS;
-  void pollOnce();
-  pollTimer = setInterval(() => {
-    if (listening.value) void pollOnce();
-  }, POLL_INTERVAL);
-  countdownTimer = setInterval(() => {
-    countdown.value -= 1;
-    if (countdown.value <= 0) {
-      stopListening();
-      ElMessage.info(t('sms.roundTimeout'));
-    }
-  }, 1000);
+  countdownTimer = setInterval(updateCountdown, 1000);
+  void pollOnce(id, code);
 }
 
 function stopListening() {
+  roundId += 1;
   listening.value = false;
+  pollController?.abort();
+  pollController = undefined;
   if (pollTimer !== undefined) {
-    clearInterval(pollTimer);
+    clearTimeout(pollTimer);
     pollTimer = undefined;
   }
   if (countdownTimer !== undefined) {
@@ -256,16 +302,34 @@ function stopListening() {
 
 function resetMessages() {
   stopListening();
+  errorMessage.value = '';
   messages.value = [];
   seen.clear();
 }
 
 function resetAll() {
+  cancelVerification();
   resetMessages();
   card.value = null;
   cardCode.value = '';
   currentStep.value = 0;
 }
+
+function cancelVerification() {
+  verifyId += 1;
+  verifyController?.abort();
+  verifyController = undefined;
+  verifying.value = false;
+}
+
+watch(cardCode, () => {
+  cancelVerification();
+  if (card.value) {
+    resetMessages();
+    card.value = null;
+    currentStep.value = 0;
+  }
+}, { flush: 'sync' });
 
 function fallbackCopy(text: string): boolean {
   // 非安全上下文（http://IP 访问）下 navigator.clipboard 不可用，退回 execCommand。
@@ -305,11 +369,14 @@ async function copyText(text: string) {
   }
 }
 
-onBeforeUnmount(stopListening);
+onBeforeUnmount(() => {
+  cancelVerification();
+  stopListening();
+});
 </script>
 
 <style scoped>
-/* 复用充值页 step-summary 容器，仅微调验证码与短信正文呈现 */
+/* 验证码与短信正文呈现 */
 .sms-code-value {
   letter-spacing: 3px;
   color: var(--recharge-green);

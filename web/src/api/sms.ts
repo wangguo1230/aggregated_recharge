@@ -29,10 +29,10 @@ function unwrap<T extends BaseResult>(data: T): T {
 }
 
 // 校验兑换码，返回绑定的手机号（不含查询地址）。
-export async function verifySmsCard(cardCode: string): Promise<SmsCard> {
+export async function verifySmsCard(cardCode: string, signal?: AbortSignal): Promise<SmsCard> {
   const { data } = await api.post<BaseResult & { card?: SmsCard }>('/sms/card/verify', {
     cardCode: cardCode.trim(),
-  });
+  }, { signal });
   const card = unwrap(data).card;
   if (!card) {
     throw new Error('兑换码校验返回为空');
@@ -41,10 +41,10 @@ export async function verifySmsCard(cardCode: string): Promise<SmsCard> {
 }
 
 // 拉取一次最新短信，可重复调用（长期接码）。
-export async function fetchSms(cardCode: string): Promise<SmsFetchResult> {
+export async function fetchSms(cardCode: string, signal?: AbortSignal): Promise<SmsFetchResult> {
   const { data } = await api.post<BaseResult & SmsFetchResult>('/sms/fetch', {
     cardCode: cardCode.trim(),
-  });
+  }, { signal });
   const result = unwrap(data);
   return {
     phone: result.phone || '',

@@ -3,8 +3,8 @@
     <header class="admin-topbar">
       <span class="admin-topbar__mark">106</span>
       <div class="admin-topbar__title">
-        <strong>10666 管理后台</strong>
-        <span>卡密映射 · 充值记录</span>
+        <strong>10666 接码管理</strong>
+        <span>接码卡密 · 兑换码管理</span>
       </div>
       <div class="admin-topbar__spacer"></div>
     </header>

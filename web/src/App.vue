@@ -6,49 +6,16 @@
         <div class="user-brand">
           <span class="user-brand__mark"><BrandLogo /></span>
           <div>
-            <p class="eyebrow">10666 Recharge</p>
+            <p class="eyebrow">10666 SMS</p>
             <strong>{{ t('app.brandName') }}</strong>
           </div>
         </div>
 
         <nav class="user-rail" :aria-label="t('app.brandName')">
-          <RouterLink v-if="SHOW_GPT" to="/gpt" custom v-slot="{ href, navigate }">
-            <a
-              :href="href"
-              class="user-rail__item"
-              :class="{ 'user-rail__item--active': activeSection === 'gpt' }"
-              @click="navigate"
-            >
-              <span class="user-rail__icon">
-                <svg viewBox="0 0 24 24" aria-hidden="true">
-                  <path d="M13 3 L5 13 H11 L10 21 L19 10 H13 Z" fill="currentColor" />
-                </svg>
-              </span>
-              <span class="user-rail__text"><span>{{ t('app.gpt.title') }}</span><small>{{ t('app.gpt.sub') }}</small></span>
-            </a>
-          </RouterLink>
-
-          <RouterLink v-if="SHOW_VIP" to="/vip" custom v-slot="{ href, navigate }">
-            <a
-              :href="href"
-              class="user-rail__item"
-              :class="{ 'user-rail__item--active': activeSection === 'vip' }"
-              @click="navigate"
-            >
-              <span class="user-rail__icon">
-                <svg viewBox="0 0 24 24" aria-hidden="true">
-                  <path d="M4 7 L12 3 L20 7 V12 C20 17 16 20 12 21 C8 20 4 17 4 12 Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" />
-                </svg>
-              </span>
-              <span class="user-rail__text"><span>{{ t('app.vip.title') }}</span><small>{{ t('app.vip.sub') }}</small></span>
-            </a>
-          </RouterLink>
-
           <RouterLink to="/sms" custom v-slot="{ href, navigate }">
             <a
               :href="href"
-              class="user-rail__item"
-              :class="{ 'user-rail__item--active': activeSection === 'sms' }"
+              class="user-rail__item user-rail__item--active"
               @click="navigate"
             >
               <span class="user-rail__icon">
@@ -71,9 +38,9 @@
             <button type="button" :class="{ 'is-active': locale === 'en' }" @click="changeLang('en')">EN</button>
           </div>
 
-          <p class="eyebrow">{{ pageEyebrow }}</p>
-          <h1>{{ pageTitle }}</h1>
-          <p class="user-topbar__desc">{{ pageDescription }}</p>
+          <p class="eyebrow">{{ t('app.pages.sms.eyebrow') }}</p>
+          <h1>{{ t('app.pages.sms.title') }}</h1>
+          <p class="user-topbar__desc">{{ t('app.pages.sms.desc') }}</p>
         </header>
         <main class="user-main">
           <RouterView />
@@ -84,44 +51,15 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { useRoute } from 'vue-router';
 import BrandLogo from './components/BrandLogo.vue';
 import { setLocale, type AppLocale } from './i18n';
 
-const route = useRoute();
 const { t, locale } = useI18n();
-
-// GPT 充值开关：true 显示左侧导航与子导航；false 一键隐藏。
-const SHOW_GPT = true;
-// 74 充值入口开关：false 暂时关闭（隐藏导航；路由保留但不暴露）。
-const SHOW_VIP = false;
 
 function changeLang(lang: AppLocale) {
   setLocale(lang);
 }
-
-const PAGE_KEYS = ['gpt', 'vip', 'sms'];
-const current = computed(() => {
-  const name = String(route.name || '');
-  const key = PAGE_KEYS.includes(name) ? name : 'gpt';
-  return {
-    title: t(`app.pages.${key}.title`),
-    eyebrow: t(`app.pages.${key}.eyebrow`),
-    description: t(`app.pages.${key}.desc`),
-  };
-});
-const pageTitle = computed(() => current.value.title);
-const pageEyebrow = computed(() => current.value.eyebrow);
-const pageDescription = computed(() => current.value.description);
-
-// 区块：GPT 充值 / 74 GPT充值 / 手机接码
-const activeSection = computed(() => {
-  if (route.name === 'sms') return 'sms';
-  if (route.name === 'vip') return 'vip';
-  return 'gpt';
-});
 </script>
 
 <style scoped>

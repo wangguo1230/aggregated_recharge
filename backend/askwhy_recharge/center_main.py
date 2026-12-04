@@ -1,4 +1,4 @@
-"""AskWhy 充值服务入口（独立进程）。"""
+"""手机接码服务入口（独立进程）。"""
 
 from __future__ import annotations
 

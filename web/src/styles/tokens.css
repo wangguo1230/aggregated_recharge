@@ -50,29 +50,6 @@ select {
   min-height: 100vh;
 }
 
-.page-inner {
-  width: min(1180px, calc(100vw - 40px));
-  margin: 0 auto;
-}
-
-.page-card {
-  background: var(--recharge-panel);
-  border: 1px solid var(--recharge-line);
-  border-radius: var(--recharge-radius);
-  box-shadow: var(--recharge-shadow);
-}
-
-.surface {
-  border: 1px solid var(--recharge-line);
-  border-radius: var(--recharge-radius);
-  background: var(--recharge-panel);
-  box-shadow: var(--recharge-shadow-soft);
-}
-
-.muted {
-  color: var(--recharge-muted);
-}
-
 .el-button {
   font-weight: 700;
 }
@@ -80,8 +57,6 @@ select {
 .el-button + .el-button {
   margin-left: 0;
 }
-
-/* 对话框页脚按钮恢复间距（全局清零后页脚按钮会贴在一起） */
 .el-dialog__footer .el-button + .el-button {
   margin-left: 12px;
 }

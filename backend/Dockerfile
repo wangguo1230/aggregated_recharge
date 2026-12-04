@@ -1,4 +1,4 @@
-# AskWhy 充值后端（FastAPI / askwhy-center）
+# 手机接码后端（FastAPI / askwhy-center）
 FROM python:3.11-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
