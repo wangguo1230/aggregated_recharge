@@ -50,7 +50,7 @@ export default {
     "remaining": "剩余 {s}s",
     "guideTitle": "长期接码说明",
     "guide1": "点击「获取验证码」查询供应商当前最新短信，未收到时会自动继续查询。",
-    "guide2": "请在供应商号码有效期内使用；页面只对本次打开后已展示的短信去重。",
+    "guide2": "请在供应商号码有效期内使用；同一号码内容相同的短信只记录一次，历史短信会单独标注。",
     "guide3": "本轮超时未收到时，点「重新获取」再监听一轮。",
     "retry": "重新获取",
     "listeningS": "监听中 {s}s",
@@ -69,9 +69,10 @@ export default {
     "verifyOk": "兑换码校验通过，已获取手机号",
     "gotCode": "已收到验证码 {code}",
     "gotSms": "已收到新短信",
-    "roundTimeout": "本轮未收到新短信，可重新获取",
+    "roundTimeout": "本轮未收到新验证码，可重新获取",
     "statusFailed": "查询失败",
     "previousMessage": "已记录的历史短信，本轮继续等待新短信",
+    "waitingForCode": "已收到普通短信，继续等待验证码…",
     "statusReceived": "已收到短信",
     "phoneMismatch": "短信响应与当前手机号不符，请重新校验兑换码"
   }

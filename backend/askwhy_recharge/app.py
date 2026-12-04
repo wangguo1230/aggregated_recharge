@@ -171,11 +171,12 @@ def create_app() -> FastAPI:
         q: str = Query("", max_length=40),
         bucket: Literal["all", "received", "no_code", "low", "untested", "errors"] = "all",
         sort: Literal["rate", "codes", "misses", "recent"] = "rate",
+        period: Literal["all", "7d", "30d"] = "all",
         minimum_samples: int = Query(3, alias="minimumSamples", ge=1, le=100),
         offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200),
         session: Session = Depends(get_db_session),
     ) -> dict:
-        return number_statistics(session, q=q, bucket=bucket, sort=sort, minimum=minimum_samples, offset=offset, limit=limit)
+        return number_statistics(session, q=q, bucket=bucket, sort=sort, period=period, minimum=minimum_samples, offset=offset, limit=limit)
 
     # ---- 接码卡密管理（复用同一管理口令）----
     @app.post("/api/sms/admin/mappings/import", dependencies=[Depends(require_admin)])

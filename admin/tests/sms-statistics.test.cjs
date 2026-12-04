@@ -13,7 +13,7 @@ for (const declaration of [...parsed.statements].reverse().filter(ts.isImportDec
   source = source.slice(0, declaration.getStart(parsed)) + source.slice(declaration.end);
 }
 const script = ts.transpileModule(source + `
-globalThis.view = { stats, loading, error, bucket, sort, minimumSamples, page, search, appliedSearch, loadStatistics, chooseBucket, applySearch, resetAndLoad };`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+globalThis.view = { stats, loading, error, bucket, sort, period, periodLabel, untestedLabel, minimumSamples, page, search, appliedSearch, loadStatistics, chooseBucket, applySearch, resetAndLoad };`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 
 function harness(t) {
   t.mock.timers.enable({ apis: ['setInterval'] });
@@ -89,4 +89,21 @@ test('phone search and sample threshold are sent to the statistics API', async t
   assert.equal(h.pending[0].options.minimumSamples, 10);
   assert.equal(h.pending[0].options.limit, 50);
   h.pending[0].resolve(result()); await flush();
+});
+
+
+test('period changes reset pagination and preserve the loaded period label on failure', async t => {
+  const h = harness(t); const first = h.view.loadStatistics();
+  assert.equal(h.pending[0].options.period, 'all');
+  h.pending[0].resolve({ ...result(10), period: 'all' }); await first;
+  h.view.page.value = 3; h.view.period.value = '7d'; h.view.resetAndLoad();
+  assert.equal(h.pending[1].options.period, '7d');
+  assert.equal(h.pending[1].options.offset, 0);
+  h.pending[1].reject(new Error('网络异常')); await flush();
+  assert.equal(h.view.periodLabel.value, '全部累计');
+  assert.equal(h.view.untestedLabel.value, '尚未使用');
+  const retry = h.view.loadStatistics();
+  h.pending[2].resolve({ ...result(10), period: '7d' }); await retry;
+  assert.equal(h.view.periodLabel.value, '近 7 天');
+  assert.equal(h.view.untestedLabel.value, '本期无记录');
 });

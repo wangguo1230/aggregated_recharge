@@ -50,7 +50,7 @@ export default {
     "remaining": "{s}s left",
     "guideTitle": "Long-term receiving tips",
     "guide1": "Click “Get code” to query the supplier’s latest SMS. Queries continue while no SMS is available.",
-    "guide2": "Use the number within the supplier’s validity period. Deduplication only covers messages shown during this page visit.",
+    "guide2": "Use the number within the supplier’s validity period. Identical SMS content for the same number is recorded once. Historical messages are labelled separately.",
     "guide3": "If nothing arrives this round, click “Retry” to listen again.",
     "retry": "Retry",
     "listeningS": "Listening {s}s",
@@ -69,9 +69,10 @@ export default {
     "verifyOk": "Verified, phone number obtained",
     "gotCode": "Code received: {code}",
     "gotSms": "New SMS received",
-    "roundTimeout": "No new SMS this round, you can retry",
+    "roundTimeout": "No new verification code this round, you can retry",
     "statusFailed": "Query failed",
     "previousMessage": "Previously observed message. Still waiting for a new SMS this round.",
+    "waitingForCode": "SMS received without a code. Still waiting for the verification code…",
     "statusReceived": "SMS received",
     "phoneMismatch": "The response does not match this phone number. Verify your redeem code again."
   }

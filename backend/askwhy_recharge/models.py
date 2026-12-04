@@ -45,6 +45,7 @@ class SmsReceiveRoundModel(Base):
         CheckConstraint("outcome IN ('pending', 'code', 'sms', 'timeout', 'error', 'cancelled')", name="ck_sms_round_outcome"),
         CheckConstraint("poll_count >= 0 AND error_count >= 0 AND error_count <= poll_count", name="ck_sms_round_counts"),
         Index("ix_sms_round_phone_created", "phone", "created_at"),
+        Index("ix_sms_round_created", "created_at"),
         Index("ix_sms_round_pending_expiry", "outcome", "expires_at"),
     )
 
@@ -57,6 +58,7 @@ class SmsReceiveRoundModel(Base):
     poll_count: Mapped[int] = mapped_column(Integer, default=0)
     error_count: Mapped[int] = mapped_column(Integer, default=0)
     error_code: Mapped[str] = mapped_column(String(64), default="")
+    # pending 时标记收到过新普通短信，结束后用于同轮次结果重放。
     result_hash: Mapped[str] = mapped_column(String(64), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

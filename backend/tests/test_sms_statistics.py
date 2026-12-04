@@ -34,7 +34,7 @@ class MetricDefinitionTests(unittest.TestCase):
         self.assertEqual(observation_outcome(has_sms=False, has_code=False, is_new=False), "pending")
         self.assertEqual(observation_outcome(has_sms=True, has_code=True, is_new=False), "pending")
         self.assertEqual(observation_outcome(has_sms=True, has_code=True, is_new=True), "code")
-        self.assertEqual(observation_outcome(has_sms=True, has_code=False, is_new=True), "sms")
+        self.assertEqual(observation_outcome(has_sms=True, has_code=False, is_new=True), "pending")
         self.assertEqual(observation_outcome(has_sms=False, has_code=False, is_new=False, error_code="SUPPLIER_UNAVAILABLE"), "error")
         self.assertIsNone(success_rate(0, 0))
         self.assertEqual(success_rate(1, 3), 33.3)
@@ -120,7 +120,7 @@ class SmsStatisticsTests(unittest.TestCase):
         with self.sessions() as session:
             finish_round(session, cancelled, external_code_hash=code_hash(self.phone()["code"], self.settings.secret_key), reason="cancelled", now=NOW + timedelta(seconds=2))
         pending = self.begin(); self.poll(pending, WAITING)
-        ordinary = self.begin(); self.poll(ordinary, sms("【通知】服务已开通", ""))
+        ordinary = self.begin(at=NOW - timedelta(seconds=120)); self.poll(ordinary, sms("【通知】服务已开通", ""), at=NOW - timedelta(seconds=119))
         summary = self.statistics()["summary"]
         self.assertEqual(summary["startedRounds"], 5)
         self.assertEqual(summary["evaluatedRounds"], 2)
@@ -130,6 +130,72 @@ class SmsStatisticsTests(unittest.TestCase):
         self.assertEqual(summary["pendingRounds"], 1)
         self.assertEqual(summary["uniqueSmsCount"], 2)
         self.assertEqual(summary["uniqueCodeCount"], 1)
+
+    def test_ordinary_sms_waits_for_code_and_only_settles_at_deadline(self):
+        round_id = self.begin()
+        ordinary = self.poll(round_id, sms("【通知】服务开通", ""))
+        self.assertEqual(ordinary["roundOutcome"], "pending")
+        self.assertTrue(ordinary["isNew"])
+        self.assertEqual(self.statistics()["summary"]["evaluatedRounds"], 0)
+        self.assertEqual(self.poll(round_id, sms(), at=NOW + timedelta(seconds=30))["roundOutcome"], "code")
+        self.assertEqual(self.statistics()["summary"]["codeRounds"], 1)
+        sms_only = self.begin()
+        self.poll(sms_only, sms("【通知】普通短信第二条", ""))
+        item = self.statistics(now=NOW + timedelta(seconds=121))["items"][0]
+        self.assertEqual(item["smsOnlyRounds"], 1)
+        self.assertEqual(item["timeoutRounds"], 0)
+        with self.sessions() as session:
+            self.assertEqual(finish_round(session, sms_only, external_code_hash=code_hash(self.phone()["code"], self.settings.secret_key), reason="timeout", now=NOW + timedelta(seconds=121)), "sms")
+
+    def test_periods_filter_round_start_and_first_receipt_without_losing_inventory(self):
+        old = self.begin("+15550001111", at=NOW - timedelta(days=31))
+        self.poll(old, sms("验证码 111111", "111111"), at=NOW - timedelta(days=31) + timedelta(seconds=1))
+        month = self.begin("+15550002222", at=NOW - timedelta(days=15))
+        self.poll(month, sms("验证码 222222", "222222"), at=NOW - timedelta(days=15) + timedelta(seconds=1))
+        boundary = self.begin("+15550003333", at=NOW - timedelta(days=7))
+        self.poll(boundary, sms(), at=NOW - timedelta(days=7) + timedelta(seconds=1))
+        self.phone("+15550004444")
+        for period, count in (("all", 3), ("30d", 2), ("7d", 1)):
+            result = self.statistics(period=period, now=NOW, minimum=1)
+            self.assertEqual(result["period"], period)
+            self.assertEqual(result["summary"]["totalNumbers"], 4)
+            self.assertEqual(result["summary"]["codeRounds"], count)
+            self.assertEqual(result["summary"]["uniqueCodeCount"], count)
+            self.assertEqual(result["summary"]["untestedNumbers"], 4-count)
+            self.assertEqual(len(result["leaders"]), count)
+            self.assertEqual(result["summary"]["trackingSince"], (NOW-timedelta(days=31)).isoformat())
+        self.assertEqual(self.admin(period="30d").json()["period"], "30d")
+        self.assertEqual(self.admin(period="invalid").status_code, 422)
+
+    def test_receipt_crossing_period_boundary_has_disjoint_number_categories(self):
+        start = NOW - timedelta(days=7, seconds=10)
+        code_round = self.begin(at=start)
+        self.poll(code_round, sms(), at=start+timedelta(seconds=20))
+        sms_round = self.begin("+15550002222", at=start)
+        self.poll(sms_round, sms("【通知】已开通", ""), at=start+timedelta(seconds=20))
+        result = self.statistics(period="7d", now=NOW)
+        self.assertEqual(result["summary"]["receivedNumbers"], 1)
+        self.assertEqual(result["summary"]["noCodeNumbers"], 1)
+        self.assertEqual(result["summary"]["untestedNumbers"], 0)
+        self.assertEqual(result["summary"]["unobservedNumbers"], 0)
+        self.assertEqual(result["summary"]["evaluatedRounds"], 0)
+        self.assertEqual({row["status"] for row in result["items"]}, {"received", "no_code"})
+
+    def test_error_breakdown_counts_records_by_last_error_and_respects_period(self):
+        for code in ("SUPPLIER_EXPIRED", "SUPPLIER_INVALID", "SUPPLIER_UNAUTHORIZED", "SUPPLIER_UNAVAILABLE", "SUPPLIER_BAD_RESPONSE", "UNKNOWN"):
+            self.poll(self.begin(), error_code=code)
+        replay = self.begin()
+        self.poll(replay, error_code="SUPPLIER_EXPIRED")
+        self.poll(replay, error_code="SUPPLIER_BAD_RESPONSE")
+        old = self.begin(at=NOW - timedelta(days=10))
+        self.poll(old, error_code="SUPPLIER_EXPIRED", at=NOW-timedelta(days=10)+timedelta(seconds=1))
+        result = self.statistics(period="7d")
+        expected = {"expired": 1, "invalid": 2, "unavailable": 1, "bad_response": 2, "other": 1}
+        self.assertEqual(result["summary"]["errorBreakdown"], expected)
+        self.assertEqual(result["items"][0]["errorBreakdown"], expected)
+        self.assertEqual(result["summary"]["errorRecords"], 7)
+        self.assertEqual(result["summary"]["queryErrors"], 8)
+        self.assertIsNone(result["summary"]["successRate"])
 
     def test_duplicate_sms_is_idempotent_but_same_round_retry_can_replay(self):
         first = self.begin()

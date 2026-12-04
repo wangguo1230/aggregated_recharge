@@ -130,7 +130,7 @@
 
 <script setup lang="ts">
 import { ElMessage } from 'element-plus';
-import { computed, onBeforeUnmount, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { createSmsRoundId, fetchSms, finishSmsRound, verifySmsCard, type SmsCard } from '../api/sms';
 import BrandLogo from '../components/BrandLogo.vue';
@@ -252,7 +252,7 @@ async function pollOnce(id: number, code: string) {
     if (!isCurrentRound(id, code)) return;
     if (result.phone !== card.value?.phone) throw new Error(t('sms.phoneMismatch'));
     const content = result.content.trim();
-    // 仅在收到「未见过」的有效短信时入列表并结束本轮监听。
+    // 普通短信只展示；只有新的验证码才结束监听。
     if (result.hasSms && content && !seen.has(content)) {
       seen.add(content);
       messages.value.unshift({
@@ -261,9 +261,11 @@ async function pollOnce(id: number, code: string) {
         content: result.content,
         historical: result.isNew === false,
       });
-      if (result.isNew !== false) {
+      if (result.isNew !== false && result.code) {
         stopListening();
-        ElMessage.success(result.code ? t('sms.gotCode', { code: result.code }) : t('sms.gotSms'));
+        ElMessage.success(t('sms.gotCode', { code: result.code }));
+      } else if (result.isNew !== false) {
+        ElMessage.info(t('sms.waitingForCode'));
       }
     }
   } catch (error) {
@@ -381,9 +383,17 @@ async function copyText(text: string) {
   }
 }
 
-onBeforeUnmount(() => {
+function handlePageHide() {
   cancelVerification();
   stopListening();
+}
+
+onMounted(() => {
+  window.addEventListener('pagehide', handlePageHide);
+});
+onBeforeUnmount(() => {
+  window.removeEventListener('pagehide', handlePageHide);
+  handlePageHide();
 });
 </script>
 

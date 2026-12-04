@@ -7,7 +7,7 @@
       </div>
       <div class="stats-refresh">
         <span v-if="stats">{{ formatTime(stats.generatedAt) }} 更新 · 北京时间</span>
-        <el-button :loading="loading" @click="loadStatistics">刷新统计</el-button>
+        <el-select v-model="period" aria-label="统计周期" @change="resetAndLoad"><el-option value="all" label="全部累计" /><el-option value="7d" label="近 7 天" /><el-option value="30d" label="近 30 天" /></el-select><el-button :loading="loading" @click="loadStatistics">刷新统计</el-button>
       </div>
     </header>
 
@@ -15,12 +15,13 @@
     <el-skeleton v-if="!stats && loading" :rows="9" animated class="stats-loading" />
 
     <template v-if="stats">
+      <p class="period-description">{{ periodLabel }} · {{ stats.windowStart ? `${formatTime(stats.windowStart)} 至 ${formatTime(stats.windowEnd)}（北京时间）` : '从统计启用后开始累计' }}</p>
       <div class="coverage-panel">
         <div class="coverage-main">
           <div class="coverage-score">
             <span>已接到验证码的号码</span>
             <div><strong>{{ stats.summary.receivedNumbers }}</strong><span>/ {{ stats.summary.totalNumbers }} 个</span></div>
-            <small>累计 {{ stats.summary.uniqueCodeCount }} 条不同验证码短信 · 当前可用 {{ stats.summary.activeNumbers }} 个号码</small>
+            <small>{{ periodLabel }} {{ stats.summary.uniqueCodeCount }} 条不同验证码短信 · 当前可用 {{ stats.summary.activeNumbers }} 个号码</small>
           </div>
           <div class="coverage-distribution">
             <div class="coverage-distribution__label">
@@ -36,18 +37,22 @@
               <button :aria-pressed="bucket === 'received'" @click="chooseBucket('received')"><i class="dot received"></i>接到过码 <b>{{ stats.summary.receivedNumbers }}</b></button>
               <button :aria-pressed="bucket === 'no_code'" @click="chooseBucket('no_code')"><i class="dot none"></i>已查询未接到码 <b>{{ stats.summary.noCodeNumbers }}</b></button>
               <span><i class="dot pending"></i>首条查询未完成 <b>{{ stats.summary.unobservedNumbers }}</b></span>
-              <button :aria-pressed="bucket === 'untested'" @click="chooseBucket('untested')"><i class="dot untested"></i>尚未使用 <b>{{ stats.summary.untestedNumbers }}</b></button>
+              <button :aria-pressed="bucket === 'untested'" @click="chooseBucket('untested')"><i class="dot untested"></i>{{ untestedLabel }} <b>{{ stats.summary.untestedNumbers }}</b></button>
             </div>
           </div>
         </div>
         <div class="round-overview">
           <div><span>有效轮次成功率</span><strong>{{ rate(stats.summary.successRate) }}</strong><small>{{ stats.summary.codeRounds }} 次成功 / {{ stats.summary.evaluatedRounds }} 个有效轮次</small></div>
           <div><span>接码偏低的号码</span><button class="metric-link is-warning" @click="chooseBucket('low')">{{ stats.summary.lowRateNumbers }} <small>个</small></button><small>至少 {{ stats.minimumSamples }} 个有效轮次，成功率低于 30%</small></div>
-          <div><span>上游异常轮次</span><button class="metric-link" @click="chooseBucket('errors')">{{ stats.summary.errorRounds }} <small>次</small></button><small>单独记录，不计入号码成功率</small></div>
+          <div><span>上游异常记录</span><button class="metric-link" @click="chooseBucket('errors')">{{ stats.summary.errorRecords }} <small>条</small></button><small>异常轮次不计入号码成功率</small></div>
           <div><span>监听中 / 主动停止</span><strong>{{ stats.summary.pendingRounds }} <em>/ {{ stats.summary.cancelledRounds }}</em></strong><small>尚未结束或主动停止的轮次不参与比较</small></div>
         </div>
       </div>
 
+      <div class="error-breakdown" aria-label="异常原因分类">
+        <strong>异常原因</strong><span v-for="category in errorCategories" :key="category.key">{{ category.label }} <b>{{ stats.summary.errorBreakdown?.[category.key] ?? 0 }}</b></span>
+        <small>每条监听或旧版查询记录按最后一次异常分类</small>
+      </div>
       <div class="ranking-grid">
         <section class="ranking-panel ranking-panel--good" aria-labelledby="best-numbers-title">
           <div class="ranking-heading"><h2 id="best-numbers-title">成功率最高</h2><span>至少 {{ stats.minimumSamples }} 个有效轮次</span></div>
@@ -85,19 +90,20 @@
           <el-table-column label="不同验证码短信" min-width="125"><template #default="{ row }"><strong class="code-total">{{ row.uniqueCodeCount }}</strong><small class="cell-note">共 {{ row.uniqueSmsCount }} 条不同短信</small></template></el-table-column>
           <el-table-column label="到期未收到新码" min-width="125"><template #default="{ row }">{{ row.timeoutRounds }} 轮<small v-if="row.smsOnlyRounds" class="cell-note">另 {{ row.smsOnlyRounds }} 轮仅收到普通短信</small></template></el-table-column>
           <el-table-column label="查询 / 异常" min-width="105"><template #default="{ row }">{{ row.queryCount }} / {{ row.queryErrors }} 次</template></el-table-column>
+          <el-table-column label="异常原因" min-width="180"><template #default="{ row }"><div class="error-tags"><el-tag v-for="category in errorCategories.filter(item => row.errorBreakdown?.[item.key])" :key="category.key" type="warning" size="small">{{ category.label }} {{ row.errorBreakdown[category.key] }}</el-tag><span v-if="!row.errorRecords">—</span></div></template></el-table-column>
           <el-table-column label="最近接到码" min-width="170"><template #default="{ row }">{{ formatTime(row.lastCodeAt) }}</template></el-table-column>
           <el-table-column label="操作" width="100" :fixed="compact ? false : 'right'"><template #default="{ row }"><el-button link type="primary" @click="emit('manage', row.phone)">管理卡密</el-button></template></el-table-column>
         </el-table>
         <div class="statistics-pagination"><span>共 {{ stats.total }} 个号码</span><el-pagination v-model:current-page="page" :page-size="PAGE_SIZE" :total="stats.total" layout="prev, pager, next" @current-change="loadStatistics" /></div>
       </section>
-      <footer class="statistics-notes"><p><strong>统计口径</strong> 从本次功能启用后开始累计，旧数据无法补算。{{ stats.summary.trackingSince ? `首条记录：${formatTime(stats.summary.trackingSince)}（北京时间）。` : '尚未产生接码记录。' }} 重发、停用或删除卡密不会清除号码历史。</p><p>同一号码的相同短信内容只计一次。首次观测不代表短信刚刚送达；上游没有消息 ID，内容完全相同的新短信也无法再次区分。旧版客户端的 {{ stats.summary.legacyQueries }} 次查询只累计观测，不参与轮次成功率。每 30 秒自动刷新。</p></footer>
+      <footer class="statistics-notes"><p><strong>统计口径</strong> 从本次功能启用后开始累计，旧数据无法补算。{{ stats.summary.trackingSince ? `首条记录：${formatTime(stats.summary.trackingSince)}（北京时间）。` : '尚未产生接码记录。' }} 重发、停用或删除卡密不会清除号码历史。</p><p>近期轮次按开始时间筛选，不同短信按首次观测时间筛选；滚动 7 天、30 天均截至本次刷新时刻，全部历史号码仍保留在表中。普通短信不结束监听，到期仍无新验证码才结算为仅短信。同一号码的相同短信内容只计一次。首次观测不代表短信刚刚送达；上游没有消息 ID，内容完全相同的新短信也无法再次区分。旧版客户端的 {{ stats.summary.legacyQueries }} 次查询只累计观测，不参与轮次成功率。每 30 秒自动刷新。</p></footer>
     </template>
   </section>
 </template>
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
-import { getNumberStatistics, type NumberStatistics, type StatisticsBucket, type StatisticsResult, type StatisticsSort } from '../api/statistics';
+import { getNumberStatistics, type NumberStatistics, type StatisticsBucket, type StatisticsResult, type StatisticsSort, type StatisticsPeriod, type ErrorBreakdown } from '../api/statistics';
 
 const emit = defineEmits<{ manage: [phone: string] }>();
 const PAGE_SIZE = 50;
@@ -106,6 +112,13 @@ const loading = ref(false);
 const error = ref('');
 const bucket = ref<StatisticsBucket>('all');
 const sort = ref<StatisticsSort>('rate');
+const period = ref<StatisticsPeriod>('all');
+const periodLabel = computed(() => ({ all: '全部累计', '7d': '近 7 天', '30d': '近 30 天' })[stats.value?.period ?? 'all']);
+const untestedLabel = computed(() => !stats.value?.period || stats.value.period === 'all' ? '尚未使用' : '本期无记录');
+const errorCategories: { key: keyof ErrorBreakdown; label: string }[] = [
+  { key: 'expired', label: '号码过期' }, { key: 'invalid', label: '凭证失效' },
+  { key: 'unavailable', label: '供应商故障' }, { key: 'bad_response', label: '格式异常' }, { key: 'other', label: '其他' },
+];
 const minimumSamples = ref(3);
 const page = ref(1);
 const search = ref('');
@@ -115,12 +128,12 @@ let requestId = 0;
 let controller: AbortController | undefined;
 let refreshTimer: ReturnType<typeof setInterval> | undefined;
 
-const buckets: { value: StatisticsBucket; label: string }[] = [
+const buckets = computed<{ value: StatisticsBucket; label: string }[]>(() => [
   { value: 'all', label: '全部号码' }, { value: 'received', label: '接到过码' },
   { value: 'no_code', label: '已查询未接到码' }, { value: 'low', label: '接码偏低' },
-  { value: 'untested', label: '尚未使用' }, { value: 'errors', label: '有上游异常' },
-];
-const coverageDescription = computed(() => stats.value ? `共 ${stats.value.summary.totalNumbers} 个号码，${stats.value.summary.receivedNumbers} 个接到过码，${stats.value.summary.noCodeNumbers} 个已查询未接到码，${stats.value.summary.untestedNumbers} 个尚未使用，${stats.value.summary.unobservedNumbers} 个首条查询未完成` : '正在加载号码统计');
+  { value: 'untested', label: untestedLabel.value }, { value: 'errors', label: '有上游异常' },
+]);
+const coverageDescription = computed(() => stats.value ? `共 ${stats.value.summary.totalNumbers} 个号码，${stats.value.summary.receivedNumbers} 个接到过码，${stats.value.summary.noCodeNumbers} 个已查询未接到码，${stats.value.summary.untestedNumbers} 个${untestedLabel.value}，${stats.value.summary.unobservedNumbers} 个首条查询未完成` : '正在加载号码统计');
 
 function share(count: number) { return `${stats.value?.summary.totalNumbers ? count * 100 / stats.value.summary.totalNumbers : 0}%`; }
 function rate(value: number | null) { return value === null ? '—' : `${value.toFixed(1).replace(/\.0$/, '')}%`; }
@@ -129,7 +142,7 @@ function formatTime(value: string | null) {
   return new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(value));
 }
 function statusLabel(status: NumberStatistics['status']) {
-  return { untested: '尚未使用', no_result: '尚无查询结果', received: '接到过验证码', low: '接码偏低', listening: '监听中', errors: '上游异常', no_code: '尚未观测到码' }[status];
+  return { untested: untestedLabel.value, no_result: '尚无查询结果', received: '接到过验证码', low: '接码偏低', listening: '监听中', errors: '上游异常', no_code: '尚未观测到码' }[status];
 }
 function statusType(status: NumberStatistics['status']) {
   return ({ untested: 'info', no_result: 'info', received: 'success', low: 'danger', listening: 'primary', errors: 'warning', no_code: 'warning' } as const)[status];
@@ -150,7 +163,7 @@ async function loadStatistics() {
   loading.value = true;
   error.value = '';
   try {
-    const result = await getNumberStatistics({ q: appliedSearch.value, bucket: bucket.value, sort: sort.value, minimumSamples: minimumSamples.value, offset: (page.value - 1) * PAGE_SIZE, limit: PAGE_SIZE }, current.signal);
+    const result = await getNumberStatistics({ q: appliedSearch.value, bucket: bucket.value, sort: sort.value, period: period.value, minimumSamples: minimumSamples.value, offset: (page.value - 1) * PAGE_SIZE, limit: PAGE_SIZE }, current.signal);
     if (id !== requestId || current.signal.aborted) return;
     const lastPage = Math.max(1, Math.ceil(result.total / PAGE_SIZE));
     if (page.value > lastPage) { page.value = lastPage; await loadStatistics(); return; }
@@ -182,6 +195,12 @@ onBeforeUnmount(() => { requestId += 1; controller?.abort(); if (refreshTimer !=
 .stats-heading h1 { margin: 0; font-size: 28px; letter-spacing: -.7px; color: #15211d; }
 .stats-heading p, .details-heading p { margin: 8px 0 0; color: #64726c; font-size: 13px; line-height: 1.7; }
 .stats-refresh { align-items: center; flex-shrink: 0; flex-direction: column; gap: 8px; }
+.stats-refresh .el-select { width: 150px; }
+.period-description { margin: -10px 0 0; font-size: 12px; color: #64726c; }
+.error-breakdown { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 24px; padding: 16px 20px; background: #fff9ed; border: 1px solid #e9dbbc; border-radius: 8px; font-size: 13px; }
+.error-breakdown b { margin-left: 8px; color: #87580d; }
+.error-breakdown small { color: #64726c; font-size: 11px; }
+.error-tags { display: flex; flex-wrap: wrap; gap: 5px; }
 .stats-refresh span { font-size: 11px; color: #64726c; }
 .stats-loading { padding: 32px; background: #fff; }
 .coverage-panel { border: 1px solid #d7ded6; background: #fff; border-radius: 10px; overflow: hidden; }

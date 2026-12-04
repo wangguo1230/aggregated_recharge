@@ -18,14 +18,14 @@ from uuid import uuid4
 
 from fastapi import Request
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine, event, inspect
 from sqlalchemy.engine import URL
 from sqlalchemy.orm import sessionmaker
 
 from askwhy_recharge import app as app_module
 from askwhy_recharge.app import _lock_sms_mapping, create_app
 from askwhy_recharge.crypto import FernetSecretCipher, fingerprint
-from askwhy_recharge.db import Base, get_db_session
+from askwhy_recharge.db import Base, get_db_session, init_askwhy_db
 from askwhy_recharge.models import SmsCardMappingModel, SmsReceiptModel, SmsReceiveRoundModel
 from askwhy_recharge.settings import AskWhySettings
 
@@ -107,6 +107,15 @@ class SmsConcurrencyTests(unittest.TestCase):
             self.assertEqual(len(rows), 2)
             self.assertEqual([row.status for row in rows], ["reissued", "active"])
             self.assertNotEqual(rows[0].external_code, rows[1].external_code)
+
+    def test_existing_postgres_table_receives_online_period_index(self):
+        index = next(index for index in SmsReceiveRoundModel.__table__.indexes if index.name == "ix_sms_round_created")
+        index.drop(bind=self.engine)
+        with patch("askwhy_recharge.db._ensure_engine_current"), patch("askwhy_recharge.db.get_engine", return_value=self.engine):
+            init_askwhy_db()
+            init_askwhy_db()
+        self.assertIn("ix_sms_round_created", {item["name"] for item in inspect(self.engine).get_indexes("sms_receive_rounds")})
+        self.assertEqual(self.request("GET", "/statistics?period=7d")["period"], "7d")
 
     def test_two_simultaneous_reissues_create_only_one_new_code(self):
         gate = threading.Barrier(2, timeout=5)

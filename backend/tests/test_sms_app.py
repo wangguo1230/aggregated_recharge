@@ -15,7 +15,7 @@ from sqlalchemy.pool import StaticPool
 from askwhy_recharge.app import create_app
 from askwhy_recharge.crypto import FernetSecretCipher
 from askwhy_recharge.db import Base, get_db_session, init_askwhy_db
-from askwhy_recharge.models import SmsCardMappingModel
+from askwhy_recharge.models import SmsReceiveRoundModel, SmsCardMappingModel
 from askwhy_recharge.settings import AskWhySettings
 
 
@@ -248,6 +248,14 @@ class SmsAppTests(unittest.TestCase):
             self.assertEqual(self.client.post("/api/sms/card/verify", json={"cardCode": code}).json()["ok"], available)
         self.assertTrue(self.admin("DELETE", f"/mappings/{row_id}").json()["ok"])
         self.assertFalse(self.client.post("/api/sms/card/verify", json={"cardCode": code}).json()["ok"])
+
+    def test_initialization_adds_period_index_to_existing_table_idempotently(self):
+        index = next(index for index in SmsReceiveRoundModel.__table__.indexes if index.name == "ix_sms_round_created")
+        index.drop(bind=self.engine)
+        with patch("askwhy_recharge.db._ensure_engine_current"), patch("askwhy_recharge.db.get_engine", return_value=self.engine):
+            init_askwhy_db()
+            init_askwhy_db()
+        self.assertIn("ix_sms_round_created", {item["name"] for item in inspect(self.engine).get_indexes("sms_receive_rounds")})
 
     def test_initialization_keeps_existing_unrelated_tables(self):
         # 更新应用不会隐式删除已有数据库中的历史表。

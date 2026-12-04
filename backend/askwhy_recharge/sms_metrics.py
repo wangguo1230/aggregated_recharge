@@ -8,9 +8,18 @@ TERMINAL_OUTCOMES = (*EVALUATED_OUTCOMES, "error", "cancelled")
 def observation_outcome(*, has_sms: bool, has_code: bool, is_new: bool, error_code: str = "") -> str:
     if error_code:
         return "error"
-    if not has_sms or not is_new:
+    if not has_sms or not has_code or not is_new:
         return "pending"
-    return "code" if has_code else "sms"
+    return "code"
+
+
+ERROR_CATEGORIES = {
+    "expired": ("SUPPLIER_EXPIRED",),
+    "invalid": ("SUPPLIER_INVALID", "SUPPLIER_UNAUTHORIZED"),
+    "unavailable": ("SUPPLIER_UNAVAILABLE",),
+    "bad_response": ("SUPPLIER_BAD_RESPONSE",),
+    "other": (),
+}
 
 
 def success_rate(code_rounds: int, evaluated_rounds: int) -> float | None:

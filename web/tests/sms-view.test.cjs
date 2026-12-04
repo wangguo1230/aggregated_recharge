@@ -20,9 +20,11 @@ function harness(t) {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: 0 });
   const fetches = [], verifications = [], notices = [], cleanups = [], finishes = [];
   const deferred = (list, code, signal) => new Promise((resolve, reject) => list.push({ code, signal, resolve, reject }));
+  const listeners = new Map();
   const context = vm.createContext({
     ref: vue.ref, computed: vue.computed, watch: vue.watch,
-    onBeforeUnmount: fn => cleanups.push(fn),
+    onBeforeUnmount: fn => cleanups.push(fn), onMounted: fn => fn(),
+    window: { addEventListener: (type, fn) => listeners.set(type, fn), removeEventListener: type => listeners.delete(type) },
     useI18n: () => ({ t: key => key }),
     ElMessage: Object.fromEntries(['success', 'warning', 'error', 'info'].map(type => [type, message => notices.push({ type, message })])),
     createSmsRoundId: randomUUID,
@@ -39,7 +41,7 @@ function harness(t) {
     view.currentStep.value = 1;
   }
   t.after(() => cleanups.forEach(fn => fn()));
-  return { view, fetches, verifications, notices, finishes, bind, unmount: () => cleanups.forEach(fn => fn()) };
+  return { view, fetches, verifications, notices, finishes, bind, listeners, unmount: () => cleanups.forEach(fn => fn()) };
 }
 
 const flush = async () => { await Promise.resolve(); await Promise.resolve(); };
@@ -164,4 +166,28 @@ test('timeout reports its round without cancelling the statistical timeout', asy
   assert.equal(h.finishes.length, 1);
   assert.equal(h.finishes[0].reason, 'timeout');
   assert.equal(h.finishes[0].roundId, h.fetches[0].roundId);
+});
+
+
+test('ordinary SMS keeps polling in the same round until a new verification code arrives', async t => {
+  const h = harness(t); h.bind(); h.view.startListening();
+  h.fetches[0].resolve({ ...message('PHONE_A', '', '服务已开通'), isNew: true }); await flush();
+  assert.equal(h.view.listening.value, true);
+  assert.equal(h.finishes.length, 0);
+  t.mock.timers.tick(4000);
+  assert.equal(h.fetches[1].roundId, h.fetches[0].roundId);
+  h.fetches[1].resolve({ ...message('PHONE_A', '654321'), isNew: true }); await flush();
+  assert.equal(h.view.latestCode.value, '654321');
+  assert.equal(h.view.listening.value, false);
+});
+
+test('pagehide cancels the active round once, aborts polling and cleans up on unmount', async t => {
+  const h = harness(t); h.bind(); h.view.startListening();
+  h.listeners.get('pagehide')(); h.listeners.get('pagehide')();
+  assert.equal(h.finishes.length, 1);
+  assert.equal(h.finishes[0].reason, 'cancelled');
+  assert.equal(h.fetches[0].signal.aborted, true);
+  h.fetches[0].resolve(message('PHONE_A')); await flush();
+  assert.equal(h.view.messages.value.length, 0);
+  h.unmount(); assert.equal(h.listeners.has('pagehide'), false);
 });

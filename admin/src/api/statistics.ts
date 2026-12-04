@@ -3,6 +3,8 @@ import { getAdminToken } from './admin';
 
 export type StatisticsBucket = 'all' | 'received' | 'no_code' | 'low' | 'untested' | 'errors';
 export type StatisticsSort = 'rate' | 'codes' | 'misses' | 'recent';
+export type StatisticsPeriod = 'all' | '7d' | '30d';
+export type ErrorBreakdown = Record<'expired' | 'invalid' | 'unavailable' | 'bad_response' | 'other', number>;
 
 export interface NumberStatistics {
   phone: string;
@@ -19,6 +21,8 @@ export interface NumberStatistics {
   pendingRounds: number;
   queryCount: number;
   queryErrors: number;
+  errorRecords: number;
+  errorBreakdown: ErrorBreakdown;
   legacyQueries: number;
   uniqueSmsCount: number;
   uniqueCodeCount: number;
@@ -28,6 +32,8 @@ export interface NumberStatistics {
 }
 
 export interface StatisticsSummary {
+  errorRecords: number;
+  errorBreakdown: ErrorBreakdown;
   totalNumbers: number;
   activeNumbers: number;
   receivedNumbers: number;
@@ -51,6 +57,9 @@ export interface StatisticsSummary {
 }
 
 export interface StatisticsResult {
+  period: StatisticsPeriod;
+  windowStart: string | null;
+  windowEnd: string;
   ok: boolean;
   message?: string;
   summary: StatisticsSummary;
@@ -68,7 +77,7 @@ export interface StatisticsResult {
 const api = createApiClient({ getToken: getAdminToken });
 
 export async function getNumberStatistics(options: {
-  q: string; bucket: StatisticsBucket; sort: StatisticsSort; minimumSamples: number; offset: number; limit: number;
+  q: string; bucket: StatisticsBucket; sort: StatisticsSort; period: StatisticsPeriod; minimumSamples: number; offset: number; limit: number;
 }, signal?: AbortSignal): Promise<StatisticsResult> {
   const { data } = await api.get<StatisticsResult>('/sms/admin/statistics', { params: options, signal });
   if (!data?.ok) throw new Error(data?.message || '号码统计加载失败');

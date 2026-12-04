@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 from .codes import normalize_external_code
 from .crypto import hmac_sha256
 from .models import SmsCardMappingModel, SmsReceiptModel, SmsReceiveRoundModel
-from .sms_metrics import EVALUATED_OUTCOMES, ROUND_SECONDS, observation_outcome, success_rate
+from .sms_metrics import ERROR_CATEGORIES, EVALUATED_OUTCOMES, ROUND_SECONDS, observation_outcome, success_rate
 
 
 class SmsRoundError(ValueError):
@@ -79,21 +79,24 @@ def record_poll(
         }, ["phone", "content_hash"]))
     replay = bool(receipt_hash and row.result_hash == receipt_hash and row.outcome in ("code", "sms"))
     if row.outcome == "pending":
+        if is_new and parsed and not parsed.get("code") and _utc(row.expires_at) > now:
+            # pending 期间保留普通短信标记，继续等验证码；到期才结算为仅短信。
+            row.result_hash = receipt_hash
         if revoked:
             outcome = "cancelled"
         elif row.source == "listen" and _utc(row.expires_at) <= now:
-            outcome = "timeout" if not error_code else "error"
+            outcome = ("sms" if row.result_hash else "timeout") if not error_code else "error"
         else:
             outcome = observation_outcome(
                 has_sms=bool(parsed and parsed.get("hasSms")),
                 has_code=bool(parsed and parsed.get("code")), is_new=is_new, error_code=error_code,
             )
             if row.source == "legacy" and outcome == "pending":
-                outcome = "timeout"
+                outcome = "sms" if is_new and parsed and parsed.get("hasSms") else "timeout"
         if outcome != "pending":
             row.outcome = outcome
             row.completed_at = now
-            if outcome in ("code", "sms"):
+            if outcome in ("code", "sms") and receipt_hash:
                 row.result_hash = receipt_hash
     result = {"isNew": is_new or replay, "roundOutcome": row.outcome}
     session.commit()
@@ -119,7 +122,7 @@ def finish_round(
         raise SmsRoundError("监听轮次不存在或与兑换码不匹配")
     if row.outcome == "pending":
         if _utc(row.expires_at) <= now:
-            row.outcome = "timeout" if row.poll_count > row.error_count else "cancelled"
+            row.outcome = ("sms" if row.result_hash else "timeout") if row.poll_count > row.error_count else "cancelled"
         elif reason == "cancelled":
             row.outcome = "cancelled"
         # 客户端提前上报 timeout 不作为失败证据；到期后读取统计时再按服务端时钟结算。
@@ -145,14 +148,15 @@ def cancel_active_rounds(session: Session, mapping_ids: list[int], *, now: datet
     ).values(outcome="cancelled", completed_at=now).execution_options(synchronize_session=False))
 
 
-def _number_rows(now: datetime):
+def _number_rows(now: datetime, since: datetime | None = None):
     rounds = SmsReceiveRoundModel
     effective = case(
-        (and_(rounds.outcome == "pending", rounds.expires_at <= now, rounds.poll_count > rounds.error_count), "timeout"),
+        (and_(rounds.outcome == "pending", rounds.expires_at <= now, rounds.poll_count > rounds.error_count), case((rounds.result_hash != "", "sms"), else_="timeout")),
         (and_(rounds.outcome == "pending", rounds.expires_at <= now), "cancelled"),
         else_=rounds.outcome,
     )
     tracked = rounds.source == "listen"
+    error_category = case(*[(rounds.error_code.in_(codes), category) for category, codes in ERROR_CATEGORIES.items() if codes], else_="other")
     round_stats = select(
         rounds.phone,
         func.count().label("round_records"),
@@ -161,16 +165,18 @@ def _number_rows(now: datetime):
         *[_count(and_(tracked, effective == outcome)).label(f"{outcome}_rounds") for outcome in ("code", "sms", "timeout", "error", "cancelled", "pending")],
         func.sum(rounds.poll_count).label("query_count"),
         func.sum(rounds.error_count).label("query_errors"),
+        _count(rounds.error_count > 0).label("error_records"),
+        *[_count(and_(rounds.error_count > 0, error_category == category)).label(f"error_{category}") for category in ERROR_CATEGORIES],
         func.sum(case((rounds.source == "legacy", rounds.poll_count), else_=0)).label("legacy_queries"),
         func.max(rounds.last_poll_at).label("last_query_at"),
         func.min(rounds.created_at).label("tracking_since"),
-    ).group_by(rounds.phone).subquery()
+    ).where(rounds.created_at >= since if since else True).group_by(rounds.phone).subquery()
     receipts = SmsReceiptModel
     receipt_stats = select(
         receipts.phone, func.count().label("sms_count"),
         _count(receipts.kind == "code").label("code_count"),
         func.max(case((receipts.kind == "code", receipts.created_at), else_=None)).label("last_code_at"),
-    ).group_by(receipts.phone).subquery()
+    ).where(receipts.created_at >= since if since else True).group_by(receipts.phone).subquery()
     mappings = SmsCardMappingModel
     stock = select(
         mappings.phone, func.count().label("mapping_count"),
@@ -178,7 +184,7 @@ def _number_rows(now: datetime):
     ).group_by(mappings.phone).subquery()
     phones = union(select(mappings.phone), select(rounds.phone), select(receipts.phone)).subquery()
     counts = (
-        (round_stats, ("round_records", "started_rounds", "evaluated_rounds", "code_rounds", "sms_rounds", "timeout_rounds", "error_rounds", "cancelled_rounds", "pending_rounds", "query_count", "query_errors", "legacy_queries")),
+        (round_stats, ("round_records", "started_rounds", "evaluated_rounds", "code_rounds", "sms_rounds", "timeout_rounds", "error_rounds", "cancelled_rounds", "pending_rounds", "query_count", "query_errors", "legacy_queries", "error_records", *[f"error_{category}" for category in ERROR_CATEGORIES])),
         (receipt_stats, ("sms_count", "code_count")),
         (stock, ("mapping_count", "active_mappings")),
     )
@@ -195,9 +201,9 @@ def _serialize_number(row: dict, minimum: int) -> dict:
     row = {key: value if key in ("phone", "last_query_at", "last_code_at", "tracking_since") else int(value or 0) for key, value in row.items()}
     eligible = row["evaluated_rounds"] >= minimum
     rate = success_rate(row["code_rounds"], row["evaluated_rounds"])
-    if not row["query_count"] and not row["round_records"]:
+    if not row["query_count"] and not row["round_records"] and not row["sms_count"]:
         status = "untested"
-    elif not row["query_count"] and not row["pending_rounds"]:
+    elif not row["query_count"] and not row["pending_rounds"] and not row["sms_count"]:
         status = "no_result"
     elif eligible and rate is not None and rate < 30:
         status = "low"
@@ -216,6 +222,8 @@ def _serialize_number(row: dict, minimum: int) -> dict:
         "errorRounds": row["error_rounds"], "cancelledRounds": row["cancelled_rounds"], "pendingRounds": row["pending_rounds"],
         "queryCount": row["query_count"], "queryErrors": row["query_errors"], "legacyQueries": row["legacy_queries"],
         "uniqueSmsCount": row["sms_count"], "uniqueCodeCount": row["code_count"], "activeMappings": row["active_mappings"],
+        "errorRecords": row["error_records"],
+        "errorBreakdown": {category: row[f"error_{category}"] for category in ERROR_CATEGORIES},
     }
     for source, target in (("last_query_at", "lastQueryAt"), ("last_code_at", "lastCodeAt")):
         result[target] = _utc(row[source]).isoformat() if row[source] else None
@@ -224,28 +232,32 @@ def _serialize_number(row: dict, minimum: int) -> dict:
 
 def number_statistics(
     session: Session, *, q: str = "", bucket: str = "all", sort: str = "rate",
-    minimum: int = 3, offset: int = 0, limit: int = 50, now: datetime | None = None,
+    minimum: int = 3, offset: int = 0, limit: int = 50, now: datetime | None = None, period: str = "all",
 ) -> dict:
     # 总览、排行和分页共用一个快照，避免刷新期间新回包造成各区块数字互相矛盾。
     if session.get_bind().dialect.name == "postgresql" and not session.in_transaction():
         session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
     now = _utc(now or datetime.now(timezone.utc))
-    rows = _number_rows(now)
+    if period not in ("all", "7d", "30d"):
+        raise ValueError("无效统计周期")
+    since = now - timedelta(days=int(period[:-1])) if period != "all" else None
+    rows = _number_rows(now, since)
     c = rows.c
     rate = cast(c.code_rounds, Float) / func.nullif(c.evaluated_rounds, 0)
     eligible = c.evaluated_rounds >= minimum
-    no_code = and_(c.query_count > 0, c.code_count == 0)
-    untested = and_(c.query_count == 0, c.round_records == 0)
+    no_code = and_(or_(c.query_count > 0, c.sms_count > 0), c.code_count == 0)
+    untested = and_(c.query_count == 0, c.round_records == 0, c.sms_count == 0)
     low = and_(eligible, rate < 0.3)
     summary_row = session.execute(select(
         func.count().label("total"),
         _count(c.active_mappings > 0).label("active"),
         _count(c.code_count > 0).label("received"), _count(no_code).label("no_code"),
         _count(untested).label("untested"), _count(low).label("low"),
-        _count(and_(c.query_count == 0, c.round_records > 0)).label("unobserved"),
+        _count(and_(c.query_count == 0, c.round_records > 0, c.sms_count == 0)).label("unobserved"),
         *[func.coalesce(func.sum(getattr(c, name)), 0).label(name) for name in (
             "started_rounds", "evaluated_rounds", "code_rounds", "error_rounds", "cancelled_rounds", "pending_rounds",
             "query_count", "query_errors", "legacy_queries", "sms_count", "code_count",
+            "error_records", *[f"error_{category}" for category in ERROR_CATEGORIES],
         )],
         func.min(c.tracking_since).label("since"),
     )).mappings().one()
@@ -262,9 +274,14 @@ def number_statistics(
         "queryCount": summary_row["query_count"], "queryErrors": summary_row["query_errors"],
         "legacyQueries": summary_row["legacy_queries"], "uniqueSmsCount": summary_row["sms_count"],
         "uniqueCodeCount": summary_row["code_count"],
+        "errorRecords": summary_row["error_records"],
+        "errorBreakdown": {category: summary_row[f"error_{category}"] for category in ERROR_CATEGORIES},
         "successRate": success_rate(summary_row["code_rounds"], summary_row["evaluated_rounds"]),
         "trackingSince": _utc(summary_row["since"]).isoformat() if summary_row["since"] else None,
     }
+    if since:
+        first_record = session.scalar(select(func.min(SmsReceiveRoundModel.created_at)))
+        summary["trackingSince"] = _utc(first_record).isoformat() if first_record else None
     ranking_order = (rate.desc().nulls_last(), c.code_rounds.desc(), c.phone.asc())
     leaders = session.execute(select(rows).where(eligible, c.code_rounds > 0).order_by(*ranking_order).limit(5)).mappings().all()
     attention = session.execute(select(rows).where(or_(no_code, low)).order_by(
@@ -293,4 +310,5 @@ def number_statistics(
         "attention": [_serialize_number(row, minimum) for row in attention],
         "items": [_serialize_number(row, minimum) for row in items], "total": total, "offset": offset, "limit": limit,
         "generatedAt": now.isoformat(),
+        "period": period, "windowStart": since.isoformat() if since else None, "windowEnd": now.isoformat(),
     }
