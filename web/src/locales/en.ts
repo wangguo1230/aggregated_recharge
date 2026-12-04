@@ -71,6 +71,7 @@ export default {
     "gotSms": "New SMS received",
     "roundTimeout": "No new SMS this round, you can retry",
     "statusFailed": "Query failed",
+    "previousMessage": "Previously observed message. Still waiting for a new SMS this round.",
     "statusReceived": "SMS received",
     "phoneMismatch": "The response does not match this phone number. Verify your redeem code again."
   }

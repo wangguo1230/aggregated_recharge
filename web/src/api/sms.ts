@@ -13,6 +13,8 @@ export interface SmsFetchResult {
   hasSms: boolean;
   code: string;
   content: string;
+  isNew?: boolean;
+  roundOutcome?: string;
 }
 
 interface BaseResult {
@@ -41,9 +43,10 @@ export async function verifySmsCard(cardCode: string, signal?: AbortSignal): Pro
 }
 
 // 拉取一次最新短信，可重复调用（长期接码）。
-export async function fetchSms(cardCode: string, signal?: AbortSignal): Promise<SmsFetchResult> {
+export async function fetchSms(cardCode: string, signal?: AbortSignal, roundId?: string): Promise<SmsFetchResult> {
   const { data } = await api.post<BaseResult & SmsFetchResult>('/sms/fetch', {
     cardCode: cardCode.trim(),
+    roundId,
   }, { signal });
   const result = unwrap(data);
   return {
@@ -51,5 +54,25 @@ export async function fetchSms(cardCode: string, signal?: AbortSignal): Promise<
     hasSms: Boolean(result.hasSms),
     code: result.code || '',
     content: result.content || '',
+    isNew: result.isNew !== false,
+    roundOutcome: result.roundOutcome,
   };
+}
+
+export function createSmsRoundId(): string {
+  if (typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+  // HTTP/IP 访问也支持 getRandomValues，不依赖仅安全上下文提供的 randomUUID。
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 15) | 64;
+  bytes[8] = (bytes[8] & 63) | 128;
+  const hex = [...bytes].map(value => value.toString(16).padStart(2, '0')).join('');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+export async function finishSmsRound(cardCode: string, roundId: string, reason: 'cancelled' | 'timeout'): Promise<void> {
+  // 页面关闭时仍尽力送达；是否超时由后端时钟判断，客户端不能伪造接码成功。
+  await fetch('/api/sms/round/finish', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, keepalive: true,
+    body: JSON.stringify({ cardCode, roundId, reason }),
+  });
 }

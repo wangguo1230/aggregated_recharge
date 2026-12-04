@@ -109,6 +109,7 @@
           <template v-for="(item, idx) in messages" :key="idx">
             <div class="step-summary">
               <span class="sms-record-content">{{ item.content }}</span>
+              <small v-if="item.historical" class="sms-history-label">{{ t('sms.previousMessage') }}</small>
             </div>
           </template>
 
@@ -117,7 +118,7 @@
               {{ messages.length ? t('sms.retry') : t('sms.getCode') }}
             </el-button>
             <el-button v-else type="primary" loading disabled>{{ t('sms.listeningS', { s: countdown }) }}</el-button>
-            <el-button v-if="listening" @click="stopListening">{{ t('sms.stop') }}</el-button>
+            <el-button v-if="listening" @click="stopListening()">{{ t('sms.stop') }}</el-button>
             <el-button v-if="latestCode" type="success" plain @click="copyText(latestCode)">{{ t('sms.copyCode') }}</el-button>
             <el-button @click="resetAll">{{ t('sms.changeCard') }}</el-button>
           </div>
@@ -131,7 +132,7 @@
 import { ElMessage } from 'element-plus';
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { fetchSms, verifySmsCard, type SmsCard } from '../api/sms';
+import { createSmsRoundId, fetchSms, finishSmsRound, verifySmsCard, type SmsCard } from '../api/sms';
 import BrandLogo from '../components/BrandLogo.vue';
 
 const { t } = useI18n();
@@ -140,6 +141,7 @@ interface SmsMessage {
   time: string;
   code: string;
   content: string;
+  historical?: boolean;
 }
 
 // 上一次查询结束后再等待 POLL_INTERVAL，整个监听受实际截止时间限制。
@@ -164,9 +166,10 @@ let countdownTimer: ReturnType<typeof setInterval> | undefined;
 let pollController: AbortController | undefined;
 let roundId = 0;
 let deadline = 0;
+let activeRound: { id: string; code: string } | undefined;
 
 const activeStep = computed(() => currentStep.value);
-const latestCode = computed(() => messages.value[0]?.code || '');
+const latestCode = computed(() => messages.value[0]?.historical ? '' : messages.value[0]?.code || '');
 
 const stepEyebrow = computed(() => `Step ${String(activeStep.value + 1).padStart(2, '0')}`);
 const stepTitle = computed(() => (activeStep.value === 0 ? t('sms.step1Title') : t('sms.step2Title')));
@@ -231,7 +234,7 @@ function isCurrentRound(id: number, code: string) {
 function updateCountdown() {
   countdown.value = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
   if (listening.value && countdown.value === 0) {
-    stopListening();
+    stopListening('timeout');
     ElMessage.info(t('sms.roundTimeout'));
   }
 }
@@ -243,7 +246,7 @@ async function pollOnce(id: number, code: string) {
   const controller = new AbortController();
   pollController = controller;
   try {
-    const result = await fetchSms(code, controller.signal);
+    const result = await fetchSms(code, controller.signal, activeRound?.id);
     if (!isCurrentRound(id, code) || controller.signal.aborted) return;
     updateCountdown();
     if (!isCurrentRound(id, code)) return;
@@ -256,9 +259,12 @@ async function pollOnce(id: number, code: string) {
         time: new Date().toLocaleTimeString(),
         code: result.code,
         content: result.content,
+        historical: result.isNew === false,
       });
-      stopListening();
-      ElMessage.success(result.code ? t('sms.gotCode', { code: result.code }) : t('sms.gotSms'));
+      if (result.isNew !== false) {
+        stopListening();
+        ElMessage.success(result.code ? t('sms.gotCode', { code: result.code }) : t('sms.gotSms'));
+      }
     }
   } catch (error) {
     if (!isCurrentRound(id, code) || controller.signal.aborted) return;
@@ -277,6 +283,7 @@ function startListening() {
   if (listening.value || !card.value?.code) return;
   const code = card.value.code;
   const id = ++roundId;
+  activeRound = { id: createSmsRoundId(), code };
   errorMessage.value = '';
   listening.value = true;
   deadline = Date.now() + WAIT_SECONDS * 1000;
@@ -285,7 +292,12 @@ function startListening() {
   void pollOnce(id, code);
 }
 
-function stopListening() {
+function stopListening(reason: 'cancelled' | 'timeout' = 'cancelled') {
+  if (activeRound) {
+    const round = activeRound;
+    activeRound = undefined;
+    void finishSmsRound(round.code, round.id, reason).catch(() => {});
+  }
   roundId += 1;
   listening.value = false;
   pollController?.abort();
@@ -385,6 +397,12 @@ onBeforeUnmount(() => {
   white-space: pre-wrap;
   word-break: break-all;
   line-height: 1.55;
+}
+.sms-history-label {
+  display: block;
+  margin-top: 8px;
+  color: var(--recharge-muted);
+  font-size: 12px;
 }
 
 /* 监听中提示条 */

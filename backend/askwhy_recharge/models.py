@@ -1,10 +1,11 @@
-"""接码兑换码与加密号码资源的映射模型。"""
+"""接码卡密映射、监听轮次与去重观测模型。"""
 
 from __future__ import annotations
 
 from datetime import datetime
+from uuid import UUID
 
-from sqlalchemy import DateTime, Integer, String, Text, func
+from sqlalchemy import CheckConstraint, DateTime, Index, Integer, String, Text, Uuid, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .db import Base
@@ -33,3 +34,47 @@ class SmsCardMappingModel(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, server_default=func.now(), onupdate=func.now()
     )
+
+
+class SmsReceiveRoundModel(Base):
+    """一次监听的服务端事实；不依赖卡密外键，重发、删除后仍保留累计记录。"""
+
+    __tablename__ = "sms_receive_rounds"
+    __table_args__ = (
+        CheckConstraint("source IN ('listen', 'legacy')", name="ck_sms_round_source"),
+        CheckConstraint("outcome IN ('pending', 'code', 'sms', 'timeout', 'error', 'cancelled')", name="ck_sms_round_outcome"),
+        CheckConstraint("poll_count >= 0 AND error_count >= 0 AND error_count <= poll_count", name="ck_sms_round_counts"),
+        Index("ix_sms_round_phone_created", "phone", "created_at"),
+        Index("ix_sms_round_pending_expiry", "outcome", "expires_at"),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True)
+    mapping_id: Mapped[int] = mapped_column(Integer)
+    phone: Mapped[str] = mapped_column(String(40))
+    external_code_hash: Mapped[str] = mapped_column(String(64))
+    source: Mapped[str] = mapped_column(String(8), default="listen")
+    outcome: Mapped[str] = mapped_column(String(12), default="pending")
+    poll_count: Mapped[int] = mapped_column(Integer, default=0)
+    error_count: Mapped[int] = mapped_column(Integer, default=0)
+    error_code: Mapped[str] = mapped_column(String(64), default="")
+    result_hash: Mapped[str] = mapped_column(String(64), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    last_poll_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class SmsReceiptModel(Base):
+    """按号码与正文 HMAC 去重的观测，仅保存指纹，不存正文、验证码或供应商 URL。"""
+
+    __tablename__ = "sms_receipts"
+    __table_args__ = (
+        CheckConstraint("kind IN ('code', 'sms')", name="ck_sms_receipt_kind"),
+        Index("ix_sms_receipt_created", "created_at"),
+    )
+
+    phone: Mapped[str] = mapped_column(String(40), primary_key=True)
+    content_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(4))
+    first_round_id: Mapped[UUID] = mapped_column(Uuid)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

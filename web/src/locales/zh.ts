@@ -71,6 +71,7 @@ export default {
     "gotSms": "已收到新短信",
     "roundTimeout": "本轮未收到新短信，可重新获取",
     "statusFailed": "查询失败",
+    "previousMessage": "已记录的历史短信，本轮继续等待新短信",
     "statusReceived": "已收到短信",
     "phoneMismatch": "短信响应与当前手机号不符，请重新校验兑换码"
   }

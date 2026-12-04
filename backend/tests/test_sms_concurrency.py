@@ -14,6 +14,7 @@ import tempfile
 import threading
 import unittest
 from unittest.mock import patch
+from uuid import uuid4
 
 from fastapi import Request
 from fastapi.testclient import TestClient
@@ -25,7 +26,7 @@ from askwhy_recharge import app as app_module
 from askwhy_recharge.app import _lock_sms_mapping, create_app
 from askwhy_recharge.crypto import FernetSecretCipher, fingerprint
 from askwhy_recharge.db import Base, get_db_session
-from askwhy_recharge.models import SmsCardMappingModel
+from askwhy_recharge.models import SmsCardMappingModel, SmsReceiptModel, SmsReceiveRoundModel
 from askwhy_recharge.settings import AskWhySettings
 
 
@@ -233,6 +234,99 @@ class SmsConcurrencyTests(unittest.TestCase):
             event.remove(self.engine, "before_cursor_execute", synchronize_batches)
         with self.sessions() as session:
             self.assertEqual(len({row.status for row in session.query(SmsCardMappingModel).all()}), 1)
+
+    def _fetch_round(self, round_id, expected_ok=True):
+        with TestClient(self.app) as client:
+            response = client.post("/api/sms/fetch", json={"cardCode": "SM-TESTA-00001", "roundId": str(round_id)})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["ok"], expected_ok)
+        return response.json()
+
+    def test_same_round_concurrent_results_are_idempotent(self):
+        gate = threading.Barrier(2, timeout=5)
+        round_id = uuid4()
+
+        def simultaneous_sms(*args, **kwargs):
+            gate.wait()
+            return "验证码 654321"
+
+        with patch("askwhy_recharge.app.fetch_sms_text", side_effect=simultaneous_sms), ThreadPoolExecutor(max_workers=2) as executor:
+            results = [future.result(timeout=10) for future in [executor.submit(self._fetch_round, round_id) for _ in range(2)]]
+        self.assertTrue(all(result["isNew"] for result in results))
+        with self.sessions() as session:
+            self.assertEqual(session.query(SmsReceiptModel).count(), 1)
+            row = session.query(SmsReceiveRoundModel).one()
+            self.assertEqual(row.outcome, "code")
+            self.assertEqual(row.poll_count, 2)
+        summary = self.request("GET", "/statistics")["summary"]
+        self.assertEqual(summary["codeRounds"], 1)
+        self.assertEqual(summary["evaluatedRounds"], 1)
+        self.assertIsInstance(summary["successRate"], (int, float))
+        self.assertEqual(summary["successRate"], 100)
+
+    def test_different_rounds_do_not_count_the_same_sms_twice(self):
+        gate = threading.Barrier(2, timeout=5)
+
+        def simultaneous_sms(*args, **kwargs):
+            gate.wait()
+            return "验证码 654321"
+
+        with patch("askwhy_recharge.app.fetch_sms_text", side_effect=simultaneous_sms), ThreadPoolExecutor(max_workers=2) as executor:
+            results = [future.result(timeout=10) for future in [executor.submit(self._fetch_round, uuid4()) for _ in range(2)]]
+        self.assertEqual(sum(result["isNew"] for result in results), 1)
+        with self.sessions() as session:
+            self.assertEqual(session.query(SmsReceiptModel).count(), 1)
+            self.assertEqual(session.query(SmsReceiveRoundModel).filter_by(outcome="code").count(), 1)
+            self.assertEqual(session.query(SmsReceiveRoundModel).filter_by(outcome="pending").count(), 1)
+
+    def test_cancel_during_network_query_does_not_record_round_success(self):
+        entered, release = threading.Event(), threading.Event()
+        round_id = uuid4()
+
+        def delayed_sms(*args, **kwargs):
+            entered.set()
+            if not release.wait(5): raise AssertionError("network release timed out")
+            return "验证码 654321"
+
+        with patch("askwhy_recharge.app.fetch_sms_text", side_effect=delayed_sms), ThreadPoolExecutor(max_workers=1) as executor:
+            future = executor.submit(self._fetch_round, round_id, False)
+            try:
+                self.assertTrue(entered.wait(5))
+                with TestClient(self.app) as client:
+                    response = client.post("/api/sms/round/finish", json={"cardCode": "SM-TESTA-00001", "roundId": str(round_id)})
+                    self.assertEqual(response.json()["outcome"], "cancelled")
+            finally:
+                release.set()
+            future.result(timeout=10)
+        summary = self.request("GET", "/statistics")["summary"]
+        self.assertEqual(summary["codeRounds"], 0)
+        self.assertEqual(summary["evaluatedRounds"], 0)
+        self.assertEqual(summary["cancelledRounds"], 1)
+
+    def test_dashboard_sections_share_one_snapshot_during_new_receipt(self):
+        read, release = threading.Event(), threading.Event()
+
+        def hold_summary(connection, cursor, statement, parameters, context, executemany):
+            if statement.lstrip().startswith("SELECT count(*) AS total,"):
+                read.set()
+                if not release.wait(5): raise AssertionError("statistics snapshot release timed out")
+
+        event.listen(self.engine, "after_cursor_execute", hold_summary)
+        try:
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                future = executor.submit(self.request, "GET", "/statistics")
+                try:
+                    self.assertTrue(read.wait(5))
+                    with patch("askwhy_recharge.app.fetch_sms_text", return_value="验证码 654321"):
+                        self._fetch_round(uuid4())
+                finally:
+                    release.set()
+                result = future.result(timeout=10)
+        finally:
+            event.remove(self.engine, "after_cursor_execute", hold_summary)
+        self.assertEqual(result["summary"]["receivedNumbers"], 0)
+        self.assertEqual(result["items"][0]["uniqueCodeCount"], 0)
+        self.assertEqual(self.request("GET", "/statistics")["summary"]["receivedNumbers"], 1)
 
 
 if __name__ == "__main__":

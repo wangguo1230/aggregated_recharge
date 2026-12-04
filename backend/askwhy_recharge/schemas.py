@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from typing import Literal
+from uuid import UUID
+
 from pydantic import BaseModel, Field
 
 
@@ -32,6 +35,15 @@ class SmsVerifyRequest(BaseModel):
 class SmsFetchRequest(BaseModel):
     # 接码兑换码（外部码），后端解析真实卡取查询 URL 拉取短信。
     card_code: str = Field(..., alias="cardCode", min_length=1, max_length=64)
+    round_id: UUID | None = Field(None, alias="roundId")
+
+    model_config = {"populate_by_name": True}
+
+
+class SmsFinishRoundRequest(BaseModel):
+    card_code: str = Field(..., alias="cardCode", min_length=1, max_length=64)
+    round_id: UUID = Field(..., alias="roundId")
+    reason: Literal["cancelled", "timeout"] = "cancelled"
 
     model_config = {"populate_by_name": True}
 

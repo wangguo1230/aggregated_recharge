@@ -8,7 +8,8 @@
 | --- | --- | --- |
 | GET | `/api/sms/health` | `{"ok": true, "service": "sms"}` |
 | POST | `/api/sms/card/verify` | 请求 `{"cardCode": "SM-XXXXX-XXXXX"}`；成功返回 `card: {code, phone}` |
-| POST | `/api/sms/fetch` | 请求 `{"cardCode": "SM-XXXXX-XXXXX"}`；成功返回 `phone, hasSms, code, content` |
+| POST | `/api/sms/fetch` | 请求 `{"cardCode": "SM-XXXXX-XXXXX", "roundId": "UUID"}`；成功返回 `phone, hasSms, code, content, isNew, roundOutcome` |
+| POST | `/api/sms/round/finish` | 请求 `{"cardCode": "SM-...", "roundId": "UUID", "reason": "cancelled"}`；原因支持 `cancelled/timeout` |
 
 兑换码查找忽略大小写与分隔符，仅 `active` 状态可查询。校验接口只检查本地映射，不校验供应商的有效期或可用性。短信查询接口也可直接携带有效兑换码调用。
 
@@ -26,7 +27,11 @@
 
 等待文案返回 `hasSms: false, code: "", content: ""`。验证码按明确标签提取，优先于订单号等其他数字；支持 4～8 位数字及含数字的字母数字验证码。带短信签名或时间戳的普通短信可返回 `hasSms: true, code: ""`。无法识别的无签名纯文本按错误处理。重试总预算最多 25 秒，网络错误不向客户或日志透传带 token 的查询 URL。
 
-返回短信前会重新检查兑换码状态；出站期间如果兑换码被重发、停用或删除，则不再返回短信。供应商未提供消息 ID 或真实接收时间，无法区分首次读到的历史短信与刚到达的短信，页面只对本次访问已展示的内容去重。
+返回短信前会重新检查兑换码状态；出站期间如果兑换码被重发、停用或删除，则不再返回短信。`roundId` 在每轮监听开始时生成，轮内所有查询复用，下一轮必须更换；未传该字段的旧客户端仍兼容，但只累计查询观测，不计算监听成功率。首次请求在服务端建立最长 120 秒的轮次，重复请求不会建立多个轮次。一个轮次只能绑定一个兑换码。
+
+同一号码的完整短信内容按 HMAC 指纹去重。`isNew: false` 表示内容之前已记录，不会重复累计接码成功，页面将其标为历史短信并继续监听。相同轮次的成功结果重试可返回 `isNew: true` 以便重放，仍只统计一次成功。供应商没有消息 ID，首次观测不等于短信刚刚送达，完全相同内容的新短信也无法区分。
+
+停止、切卡或离开页面用 `keepalive` 尽力通知 `round/finish`；服务端校验轮次和兑换码绑定关系。取消通知先于第一条查询抵达时也会留下取消事实，阻止迟到查询新建有效轮次。客户端不能上报成功，也不能提前把未到期轮次标为超时；到期由服务端时钟判断。终态取消不能覆盖已经记录的成功。管理员停用、重发或删除卡密会在同一事务中取消未到期的监听，不改写已结束轮次。
 
 ## 管理接口
 
@@ -35,6 +40,7 @@
 | 方法 | 路径 | 参数或行为 |
 | --- | --- | --- |
 | POST | `/api/sms/admin/session` | 校验管理员口令，请求体 `{}` |
+| GET | `/api/sms/admin/statistics` | 累计号码总览、成功率排行、关注清单及分页明细，参数见下文 |
 | POST | `/api/sms/admin/mappings/import` | `{"realCards": ["手机号----查询URL"], "note": "可选备注"}`，最多 500 条 |
 | GET | `/api/sms/admin/mappings` | `q` 搜索兑换码或手机号；`limit` 默认 500，最大 2000；`offset` 默认 0；返回本页 `count` 和完整 `total` |
 | GET | `/api/sms/admin/mappings/export` | `q` 可选筛选；下载完整匹配结果的双码 CSV，不受列表分页限制 |
@@ -51,3 +57,28 @@
 导入要求手机号为 5～20 位数字，可带 `+`；URL 为不带账号密码、片段的 HTTP(S) 公网地址，端口限 80/443。导入时不访问供应商，出站时检查全部 DNS 地址均为公网并固定目标 IP，禁止跟随跳转。格式错误按条返回；发生数据库异常时整批新增回滚，返回 `ok: false`，不会保留未报告的部分新增。并发导入同一规范化资源由 PostgreSQL 事务锁串行处理。
 
 客户站 Nginx 拒绝管理 API 路径；管理站仍需 Bearer 鉴权。客户站公开 API 按 IP 限频（10 次/秒，突发 20），超限为 HTTP 429。操作日志记录变更类型与记录 ID，不记录口令和查询 URL。
+
+## 号码统计参数与口径
+
+`GET /api/sms/admin/statistics` 需管理员鉴权。支持：
+
+| 参数 | 默认值 | 说明 |
+| --- | --- | --- |
+| `q` | 空 | 手机号包含匹配，最多 40 字符 |
+| `bucket` | `all` | `all/received/no_code/low/untested/errors` |
+| `sort` | `rate` | `rate/codes/misses/recent` |
+| `minimumSamples` | 3 | 排名最低有效轮次数，1～100 |
+| `offset` | 0 | 明细偏移 |
+| `limit` | 50 | 每页数量，1～200 |
+
+返回 `summary`（全局累计）、`leaders`（样本达标的成功率前五）、`attention`（最多五个关注号码）、`items`、`total`、`generatedAt`。搜索和分类只过滤明细，不改变全局总览及排行。
+
+- `successRate` 为成功轮次 / 有效轮次 × 100，保留一位小数；没有有效样本返回 `null`。
+- `evaluatedRounds` 只包含 `code`、`sms` 和 `timeout`。普通短信已收到但未提取到验证码的 `sms` 单列，属于有效但未接到码的轮次。
+- `errorRounds`、`cancelledRounds`、`pendingRounds` 不进入成功率分母；每 4 秒的轮询次数仅累加 `queryCount`。
+- `uniqueCodeCount` / `uniqueSmsCount` 是去重后的验证码短信 / 全部短信观测数，不是供应商实际发送条数。
+- `receivedNumbers` 为观测到过验证码的号码；`noCodeNumbers` 为已取得查询结果但尚无验证码观测的号码，包含上游异常号码，明细会显示异常状态，不把它们直接判为低成功率。
+- `lowRateNumbers` 要求有效样本达到 `minimumSamples`，且成功率低于 30%；`untestedNumbers` 没有查询或监听记录；`unobservedNumbers` 曾有查询意图但首条查询尚无结果（可能进行中或已经停止）。
+- 轮次和观测按手机号累计，不依赖卡密外键，因此重发、停用和删除卡密不会清除已产生的统计。
+
+新增两张表由现有启动建表流程自动创建，不改已有卡密表。统计只覆盖功能启用后的实际查询，不补造历史记录；不保存短信正文、验证码或查询 URL。旧版客户端的 `legacyQueries` 仅累计观测，不计入轮次成功率。

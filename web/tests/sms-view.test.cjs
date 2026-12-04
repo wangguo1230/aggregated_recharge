@@ -5,6 +5,7 @@ const test = require('node:test');
 const vm = require('node:vm');
 const ts = require('typescript');
 const vue = require('vue');
+const { randomUUID } = require('node:crypto');
 
 // 执行真实组件脚本和 Vue 响应式逻辑，仅替换网络、通知与生命周期宿主。
 const component = fs.readFileSync(path.join(__dirname, '../src/views/SmsView.vue'), 'utf8');
@@ -17,14 +18,16 @@ globalThis.view = {
 
 function harness(t) {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: 0 });
-  const fetches = [], verifications = [], notices = [], cleanups = [];
+  const fetches = [], verifications = [], notices = [], cleanups = [], finishes = [];
   const deferred = (list, code, signal) => new Promise((resolve, reject) => list.push({ code, signal, resolve, reject }));
   const context = vm.createContext({
     ref: vue.ref, computed: vue.computed, watch: vue.watch,
     onBeforeUnmount: fn => cleanups.push(fn),
     useI18n: () => ({ t: key => key }),
     ElMessage: Object.fromEntries(['success', 'warning', 'error', 'info'].map(type => [type, message => notices.push({ type, message })])),
-    fetchSms: (code, signal) => deferred(fetches, code, signal),
+    createSmsRoundId: randomUUID,
+    finishSmsRound: async (code, roundId, reason) => { finishes.push({ code, roundId, reason }); },
+    fetchSms: (code, signal, roundId) => { const result = deferred(fetches, code, signal); fetches.at(-1).roundId = roundId; return result; },
     verifySmsCard: (code, signal) => deferred(verifications, code, signal),
     AbortController, setTimeout, clearTimeout, setInterval, clearInterval, Date,
   });
@@ -36,7 +39,7 @@ function harness(t) {
     view.currentStep.value = 1;
   }
   t.after(() => cleanups.forEach(fn => fn()));
-  return { view, fetches, verifications, notices, bind, unmount: () => cleanups.forEach(fn => fn()) };
+  return { view, fetches, verifications, notices, finishes, bind, unmount: () => cleanups.forEach(fn => fn()) };
 }
 
 const flush = async () => { await Promise.resolve(); await Promise.resolve(); };
@@ -129,4 +132,36 @@ test('editing a code during verification invalidates the old success and allows 
   h.verifications[1].resolve({ code: 'SM-CARD-B', phone: 'PHONE_B' }); await newVerify;
   assert.equal(h.view.card.value.phone, 'PHONE_B');
   assert.equal(h.view.verifying.value, false);
+});
+
+test('all polls in one listen share a round ID; a restarted listen gets a fresh ID', async t => {
+  const h = harness(t); h.bind(); h.view.startListening();
+  const firstId = h.fetches[0].roundId;
+  assert.match(firstId, /^[0-9a-f-]{36}$/);
+  h.fetches[0].resolve(waiting('PHONE_A')); await flush(); t.mock.timers.tick(4000);
+  assert.equal(h.fetches[1].roundId, firstId);
+  h.view.stopListening(); h.view.startListening();
+  assert.notEqual(h.fetches[2].roundId, firstId);
+  assert.equal(h.finishes[0].roundId, firstId);
+  assert.equal(h.finishes[0].reason, 'cancelled');
+});
+
+test('a previously recorded SMS is labelled as history and does not end the listen or expose a new code', async t => {
+  const h = harness(t); h.bind(); h.view.startListening();
+  h.fetches[0].resolve({ ...message('PHONE_A'), isNew: false }); await flush();
+  assert.equal(h.view.listening.value, true);
+  assert.equal(h.view.messages.value[0].historical, true);
+  assert.equal(h.view.latestCode.value, '');
+  assert.equal(h.notices.length, 0);
+  t.mock.timers.tick(4000);
+  h.fetches[1].resolve({ ...message('PHONE_A', '654321'), isNew: true }); await flush();
+  assert.equal(h.view.listening.value, false);
+  assert.equal(h.view.latestCode.value, '654321');
+});
+
+test('timeout reports its round without cancelling the statistical timeout', async t => {
+  const h = harness(t); h.bind(); h.view.startListening(); t.mock.timers.tick(120000);
+  assert.equal(h.finishes.length, 1);
+  assert.equal(h.finishes[0].reason, 'timeout');
+  assert.equal(h.finishes[0].roundId, h.fetches[0].roundId);
 });

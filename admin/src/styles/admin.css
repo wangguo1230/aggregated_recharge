@@ -57,6 +57,14 @@ body {
   flex-direction: column;
   gap: 18px;
 }
+.admin-workspace { display: grid; gap: 24px; min-width: 0; }
+.admin-section-nav { display: flex; align-items: center; justify-content: space-between; gap: 16px; border-bottom: 1px solid #d7ded6; }
+.admin-section-nav > div { display: flex; gap: 24px; }
+.admin-section-nav > div > button { padding: 0 2px 15px; border: 0; border-bottom: 3px solid transparent; background: transparent; font-size: 16px; font-weight: 650; color: #64726c; cursor: pointer; }
+.admin-section-nav > div > button.active { border-bottom-color: #087354; color: #075f47; }
+.admin-section-nav > button { margin-bottom: 12px; }
+.admin-section-nav button:focus-visible { outline: 2px solid #28677a; outline-offset: 4px; }
+@media (max-width: 760px) { .admin-main { width: calc(100vw - 24px); margin: 16px auto; } .admin-topbar { padding: 0 16px; } }
 .admin-card {
   background: #fff;
   border: 1px solid #d7ded6;

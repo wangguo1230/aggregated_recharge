@@ -17,152 +17,162 @@
     </div>
   </div>
 
-  <div v-else class="admin-card">
-    <div class="admin-card__head">
-      <div><p class="kicker">SMS Management</p><h3>接码卡密管理</h3></div>
-      <div class="admin-toolbar">
-        <span style="font-size: 13px; color: var(--recharge-muted)">接码卡密 {{ smsTotal }}</span>
-        <el-button size="small" @click="handleLogout">退出登录</el-button>
+  <div v-else class="admin-workspace">
+    <nav class="admin-section-nav" aria-label="接码后台功能">
+      <div>
+        <button :class="{ active: activeSection === 'statistics' }" :aria-pressed="activeSection === 'statistics'" @click="showSection('statistics')">号码统计</button>
+        <button :class="{ active: activeSection === 'cards' }" :aria-pressed="activeSection === 'cards'" @click="showSection('cards')">卡密管理</button>
       </div>
-    </div>
-    <el-form label-position="top" @submit.prevent>
-      <el-form-item label="接码卡密（每行一个，格式 手机号----查询URL，最多 500）">
-        <el-input
-          v-model="smsImportRaw"
-          type="textarea"
-          :rows="4"
-          resize="vertical"
-          placeholder="13527097093----https://api.k8sms.com/q/xxxxxxxx"
-        />
-      </el-form-item>
-      <el-form-item label="备注（可选）">
-        <el-input v-model.trim="smsImportNote" maxlength="255" placeholder="例如 批次/来源" style="max-width: 360px" />
-      </el-form-item>
-      <el-button :loading="smsImporting" type="primary" @click="handleSmsImport">导入并生成兑换码</el-button>
-    </el-form>
+      <el-button size="small" @click="handleLogout">退出登录</el-button>
+    </nav>
+    <SmsStatisticsPanel v-if="activeSection === 'statistics'" @manage="openNumberCards" />
+    <div v-else class="admin-card">
+      <div class="admin-card__head">
+        <div><p class="kicker">SMS Management</p><h3>接码卡密管理</h3></div>
+        <div class="admin-toolbar">
+          <span style="font-size: 13px; color: var(--recharge-muted)">接码卡密 {{ smsTotal }}</span>
+        </div>
+      </div>
+      <el-form label-position="top" @submit.prevent>
+        <el-form-item label="接码卡密（每行一个，格式 手机号----查询URL，最多 500）">
+          <el-input
+            v-model="smsImportRaw"
+            type="textarea"
+            :rows="4"
+            resize="vertical"
+            placeholder="13527097093----https://api.k8sms.com/q/xxxxxxxx"
+          />
+        </el-form-item>
+        <el-form-item label="备注（可选）">
+          <el-input v-model.trim="smsImportNote" maxlength="255" placeholder="例如 批次/来源" style="max-width: 360px" />
+        </el-form-item>
+        <el-button :loading="smsImporting" type="primary" @click="handleSmsImport">导入并生成兑换码</el-button>
+      </el-form>
 
-    <template v-if="smsImportResults.length">
-      <div class="admin-result-bar">
-        <span>导入结果</span>
-        <strong>新建 {{ smsImportCreated }} / 共 {{ smsImportResults.length }}</strong>
-        <el-button size="small" @click="copyNewSmsExternals">复制全部新兑换码</el-button>
+      <template v-if="smsImportResults.length">
+        <div class="admin-result-bar">
+          <span>导入结果</span>
+          <strong>新建 {{ smsImportCreated }} / 共 {{ smsImportResults.length }}</strong>
+          <el-button size="small" @click="copyNewSmsExternals">复制全部新兑换码</el-button>
+        </div>
+        <el-table :data="smsImportResults" border size="small" empty-text="无结果">
+          <el-table-column label="手机号" min-width="140">
+            <template #default="{ row }"><span class="mono">{{ row.phone || '-' }}</span></template>
+          </el-table-column>
+          <el-table-column label="兑换码" min-width="170">
+            <template #default="{ row }"><span class="mono">{{ row.externalCode || '-' }}</span></template>
+          </el-table-column>
+          <el-table-column label="结果" width="90">
+            <template #default="{ row }">
+              <el-tag :type="smsImportTagType(row.status)" size="small">{{ smsImportLabel(row.status) }}</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="说明" min-width="150" show-overflow-tooltip>
+            <template #default="{ row }">{{ row.message || '-' }}</template>
+          </el-table-column>
+        </el-table>
+      </template>
+
+      <!-- 批量反查接码原始卡密：粘贴兑换码 → 反查 手机号----URL -->
+      <div class="admin-card__head admin-section-gap">
+        <div><p class="kicker">Lookup</p><h3>批量反查原始卡密</h3></div>
       </div>
-      <el-table :data="smsImportResults" border size="small" empty-text="无结果">
-        <el-table-column label="手机号" min-width="140">
-          <template #default="{ row }"><span class="mono">{{ row.phone || '-' }}</span></template>
-        </el-table-column>
+      <el-form label-position="top" @submit.prevent>
+        <el-form-item label="兑换码（每行一个，反查对应接码原始卡密，最多 500）">
+          <el-input v-model="smsLookupRaw" type="textarea" :rows="4" resize="vertical" placeholder="SM 开头兑换码，每行一个" />
+        </el-form-item>
+        <el-button :loading="smsLookupLoading" type="primary" @click="handleSmsLookup">查询并反查原始卡密</el-button>
+      </el-form>
+
+      <template v-if="smsLookupResults.length">
+        <div class="admin-result-bar">
+          <span>反查结果</span>
+          <strong>命中 {{ smsLookupFound }} / 共 {{ smsLookupResults.length }}</strong>
+          <el-button size="small" @click="copyLookupReals(smsLookupResults)">复制全部原始卡密</el-button>
+          <el-button size="small" @click="copyLookupDual(smsLookupResults)">复制双码</el-button>
+          <el-button size="small" type="primary" plain @click="exportLookupDual(smsLookupResults)">导出双码CSV</el-button>
+        </div>
+        <el-table :data="smsLookupResults" border size="small" empty-text="无结果">
+          <el-table-column label="输入兑换码" min-width="150">
+            <template #default="{ row }"><span class="mono">{{ row.input }}</span></template>
+          </el-table-column>
+          <el-table-column label="手机号" min-width="130">
+            <template #default="{ row }"><span class="mono">{{ row.phone || '-' }}</span></template>
+          </el-table-column>
+          <el-table-column label="完整卡密（手机号----URL）" min-width="240" show-overflow-tooltip>
+            <template #default="{ row }">
+              <span v-if="row.found" class="mono">{{ row.realCard }}</span>
+              <el-tag v-else type="info" size="small">未找到</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="操作" width="80">
+            <template #default="{ row }">
+              <el-button v-if="row.found" link type="primary" size="small" @click="copyText(row.realCard)">复制</el-button>
+              <span v-else>-</span>
+            </template>
+          </el-table-column>
+        </el-table>
+      </template>
+
+      <div class="admin-card__head admin-section-gap">
+        <div><p class="kicker">SMS Cards</p><h3>接码卡密列表</h3></div>
+        <div class="admin-toolbar">
+          <span v-if="smsSelected.length" style="font-size: 13px; color: var(--recharge-muted)">已选 {{ smsSelected.length }}</span>
+          <el-button :loading="smsBatching" :disabled="!smsSelected.length" size="small" @click="batchSms('enable')">批量启用</el-button>
+          <el-button :loading="smsBatching" :disabled="!smsSelected.length" size="small" @click="batchSms('disable')">批量停用</el-button>
+          <el-button :loading="smsBatching" :disabled="!smsSelected.length" size="small" type="danger" @click="batchSms('delete')">批量删除</el-button>
+          <el-button :loading="smsExporting" size="small" type="primary" plain @click="exportSmsDual">{{ smsSelected.length ? '导出选中双码CSV' : smsAppliedSearch ? '导出筛选结果CSV' : '导出全部双码CSV' }}</el-button>
+          <el-input v-model.trim="smsSearch" placeholder="搜兑换码/手机号" style="width: 180px" clearable @keyup.enter="searchSmsMappings" />
+          <el-button :loading="smsLoading" @click="searchSmsMappings">查询 / 刷新</el-button>
+        </div>
+      </div>
+      <el-table v-loading="smsLoading" :data="smsMappings" border empty-text="暂无接码卡密" @selection-change="onSmsSelectionChange">
+        <el-table-column type="selection" width="44" />
         <el-table-column label="兑换码" min-width="170">
-          <template #default="{ row }"><span class="mono">{{ row.externalCode || '-' }}</span></template>
-        </el-table-column>
-        <el-table-column label="结果" width="90">
           <template #default="{ row }">
-            <el-tag :type="smsImportTagType(row.status)" size="small">{{ smsImportLabel(row.status) }}</el-tag>
+            <span class="mono">{{ row.externalCode }}</span>
+            <el-button link type="primary" size="small" @click="copyText(row.externalCode)">复制</el-button>
           </template>
         </el-table-column>
-        <el-table-column label="说明" min-width="150" show-overflow-tooltip>
-          <template #default="{ row }">{{ row.message || '-' }}</template>
-        </el-table-column>
-      </el-table>
-    </template>
-
-    <!-- 批量反查接码原始卡密：粘贴兑换码 → 反查 手机号----URL -->
-    <div class="admin-card__head admin-section-gap">
-      <div><p class="kicker">Lookup</p><h3>批量反查原始卡密</h3></div>
-    </div>
-    <el-form label-position="top" @submit.prevent>
-      <el-form-item label="兑换码（每行一个，反查对应接码原始卡密，最多 500）">
-        <el-input v-model="smsLookupRaw" type="textarea" :rows="4" resize="vertical" placeholder="SM 开头兑换码，每行一个" />
-      </el-form-item>
-      <el-button :loading="smsLookupLoading" type="primary" @click="handleSmsLookup">查询并反查原始卡密</el-button>
-    </el-form>
-
-    <template v-if="smsLookupResults.length">
-      <div class="admin-result-bar">
-        <span>反查结果</span>
-        <strong>命中 {{ smsLookupFound }} / 共 {{ smsLookupResults.length }}</strong>
-        <el-button size="small" @click="copyLookupReals(smsLookupResults)">复制全部原始卡密</el-button>
-        <el-button size="small" @click="copyLookupDual(smsLookupResults)">复制双码</el-button>
-        <el-button size="small" type="primary" plain @click="exportLookupDual(smsLookupResults)">导出双码CSV</el-button>
-      </div>
-      <el-table :data="smsLookupResults" border size="small" empty-text="无结果">
-        <el-table-column label="输入兑换码" min-width="150">
-          <template #default="{ row }"><span class="mono">{{ row.input }}</span></template>
-        </el-table-column>
-        <el-table-column label="手机号" min-width="130">
+        <el-table-column label="手机号" min-width="140">
           <template #default="{ row }"><span class="mono">{{ row.phone || '-' }}</span></template>
         </el-table-column>
         <el-table-column label="完整卡密（手机号----URL）" min-width="240" show-overflow-tooltip>
           <template #default="{ row }">
-            <span v-if="row.found" class="mono">{{ row.realCard }}</span>
-            <el-tag v-else type="info" size="small">未找到</el-tag>
+            <span class="mono">{{ row.realCard || '-' }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="80">
+        <el-table-column label="状态" width="100">
           <template #default="{ row }">
-            <el-button v-if="row.found" link type="primary" size="small" @click="copyText(row.realCard)">复制</el-button>
-            <span v-else>-</span>
+            <el-tag :type="mappingStatusType(row.status)" size="small">
+              {{ mappingStatusLabel(row.status) }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="备注" min-width="110" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.note || '-' }}</template>
+        </el-table-column>
+        <el-table-column label="操作" width="200">
+          <template #default="{ row }">
+            <template v-if="row.status !== 'reissued'">
+              <el-button link type="primary" size="small" @click="toggleSmsStatus(row)">
+                {{ row.status === 'active' ? '停用' : '启用' }}
+              </el-button>
+              <el-button link type="warning" size="small" @click="reissueSmsMappingRow(row)">重新生成</el-button>
+            </template>
+            <el-button link type="danger" size="small" @click="removeSmsMapping(row)">删除</el-button>
           </template>
         </el-table-column>
       </el-table>
-    </template>
-
-    <div class="admin-card__head admin-section-gap">
-      <div><p class="kicker">SMS Cards</p><h3>接码卡密列表</h3></div>
-      <div class="admin-toolbar">
-        <span v-if="smsSelected.length" style="font-size: 13px; color: var(--recharge-muted)">已选 {{ smsSelected.length }}</span>
-        <el-button :loading="smsBatching" :disabled="!smsSelected.length" size="small" @click="batchSms('enable')">批量启用</el-button>
-        <el-button :loading="smsBatching" :disabled="!smsSelected.length" size="small" @click="batchSms('disable')">批量停用</el-button>
-        <el-button :loading="smsBatching" :disabled="!smsSelected.length" size="small" type="danger" @click="batchSms('delete')">批量删除</el-button>
-        <el-button :loading="smsExporting" size="small" type="primary" plain @click="exportSmsDual">{{ smsSelected.length ? '导出选中双码CSV' : smsAppliedSearch ? '导出筛选结果CSV' : '导出全部双码CSV' }}</el-button>
-        <el-input v-model.trim="smsSearch" placeholder="搜兑换码/手机号" style="width: 180px" clearable @keyup.enter="searchSmsMappings" />
-        <el-button :loading="smsLoading" @click="searchSmsMappings">查询 / 刷新</el-button>
-      </div>
+      <el-pagination v-model:current-page="smsPage" :page-size="SMS_PAGE_SIZE" :total="smsTotal" layout="total, prev, pager, next" @current-change="loadSmsMappings" />
     </div>
-    <el-table v-loading="smsLoading" :data="smsMappings" border empty-text="暂无接码卡密" @selection-change="onSmsSelectionChange">
-      <el-table-column type="selection" width="44" />
-      <el-table-column label="兑换码" min-width="170">
-        <template #default="{ row }">
-          <span class="mono">{{ row.externalCode }}</span>
-          <el-button link type="primary" size="small" @click="copyText(row.externalCode)">复制</el-button>
-        </template>
-      </el-table-column>
-      <el-table-column label="手机号" min-width="140">
-        <template #default="{ row }"><span class="mono">{{ row.phone || '-' }}</span></template>
-      </el-table-column>
-      <el-table-column label="完整卡密（手机号----URL）" min-width="240" show-overflow-tooltip>
-        <template #default="{ row }">
-          <span class="mono">{{ row.realCard || '-' }}</span>
-        </template>
-      </el-table-column>
-      <el-table-column label="状态" width="100">
-        <template #default="{ row }">
-          <el-tag :type="mappingStatusType(row.status)" size="small">
-            {{ mappingStatusLabel(row.status) }}
-          </el-tag>
-        </template>
-      </el-table-column>
-      <el-table-column label="备注" min-width="110" show-overflow-tooltip>
-        <template #default="{ row }">{{ row.note || '-' }}</template>
-      </el-table-column>
-      <el-table-column label="操作" width="200">
-        <template #default="{ row }">
-          <template v-if="row.status !== 'reissued'">
-            <el-button link type="primary" size="small" @click="toggleSmsStatus(row)">
-              {{ row.status === 'active' ? '停用' : '启用' }}
-            </el-button>
-            <el-button link type="warning" size="small" @click="reissueSmsMappingRow(row)">重新生成</el-button>
-          </template>
-          <el-button link type="danger" size="small" @click="removeSmsMapping(row)">删除</el-button>
-        </template>
-      </el-table-column>
-    </el-table>
-    <el-pagination v-model:current-page="smsPage" :page-size="SMS_PAGE_SIZE" :total="smsTotal" layout="total, prev, pager, next" @current-change="loadSmsMappings" />
   </div>
 </template>
 
 <script setup lang="ts">
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { computed, onMounted, ref, type Ref } from 'vue';
+import SmsStatisticsPanel from '../components/SmsStatisticsPanel.vue';
 import {
   adminCheck, batchSmsMappings, deleteSmsMapping, exportSmsMappings, getAdminToken,
   importSmsMappings, listSmsMappings, lookupSmsMappings, reissueSmsMapping,
@@ -171,6 +181,7 @@ import {
 } from '../api/admin';
 
 const authed = ref(false);
+const activeSection = ref<'statistics' | 'cards'>('statistics');
 const tokenInput = ref('');
 const loggingIn = ref(false);
 const smsLookupRaw = ref('');
@@ -300,7 +311,7 @@ async function handleLogin() {
   try {
     await adminCheck();
     authed.value = true;
-    await loadSmsMappings();
+    if (activeSection.value === 'cards') await loadSmsMappings();
   } catch (error) {
     setAdminToken('');
     ElMessage.error((error as Error).message);
@@ -309,7 +320,20 @@ async function handleLogin() {
   }
 }
 
+function showSection(section: 'statistics' | 'cards') {
+  activeSection.value = section;
+  if (section === 'cards') void loadSmsMappings();
+}
+
+function openNumberCards(phone: string) {
+  activeSection.value = 'cards';
+  smsSearch.value = phone;
+  smsPage.value = 1;
+  void loadSmsMappings();
+}
+
 function handleLogout() {
+  activeSection.value = 'statistics';
   smsLoadId += 1;
   setAdminToken('');
   authed.value = false;
@@ -527,7 +551,7 @@ onMounted(async () => {
   try {
     await adminCheck();
     authed.value = true;
-    await loadSmsMappings();
+    if (activeSection.value === 'cards') await loadSmsMappings();
   } catch {
     setAdminToken('');
   }

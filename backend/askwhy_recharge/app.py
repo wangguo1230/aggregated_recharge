@@ -7,6 +7,7 @@ import hmac
 import io
 import logging
 import re
+from typing import Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Path, Query
 from fastapi.middleware.cors import CORSMiddleware
@@ -24,11 +25,13 @@ from .schemas import (
     LookupMappingsRequest,
     MappingStatusRequest,
     SmsFetchRequest,
+    SmsFinishRoundRequest,
     SmsImportMappingsRequest,
     SmsVerifyRequest,
 )
 from .settings import load_askwhy_settings
 from .sms_client import SmsApiError, fetch_sms_text, parse_sms, split_card, validate_query_url
+from .sms_statistics import SmsRoundError, begin_round, cancel_active_rounds, code_hash, finish_round, number_statistics, record_poll
 
 logger = logging.getLogger(__name__)
 
@@ -95,6 +98,11 @@ def create_app() -> FastAPI:
     def sms_fetch(payload: SmsFetchRequest, session: Session = Depends(get_db_session)) -> dict:
         mapping = resolve_sms_mapping(session, payload.card_code)
         if mapping is None:
+            if payload.round_id:
+                try:
+                    finish_round(session, payload.round_id, external_code_hash=code_hash(payload.card_code, settings.secret_key), reason="cancelled")
+                except SmsRoundError:
+                    pass
             return _fail("兑换码不存在或不可用")
         try:
             real_card = cipher.decrypt(mapping.real_card_encrypted)
@@ -104,8 +112,14 @@ def create_app() -> FastAPI:
         if not url:
             return _fail("接码卡密格式异常（缺少查询地址）")
         mapping_id, phone = mapping.id, mapping.phone
-        # 供应商可能较慢，出站请求期间不占用查询事务和数据库连接。
-        session.rollback()
+        try:
+            selected_round = begin_round(
+                session, mapping_id=mapping_id, phone=phone,
+                external_code_hash=code_hash(payload.card_code, settings.secret_key), round_id=payload.round_id,
+            )
+        except SmsRoundError as exc:
+            return _fail(str(exc))
+        # begin_round 已提交短事务；出站请求期间不占用数据库连接。
         try:
             text = fetch_sms_text(
                 url,
@@ -115,6 +129,7 @@ def create_app() -> FastAPI:
             )
             parsed = parse_sms(text)
         except SmsApiError as exc:
+            record_poll(session, selected_round, secret=settings.secret_key, error_code=exc.code)
             return {**_fail(str(exc)), "errorCode": exc.code}
         # 停用、重发或删除发生在出站请求期间时，旧码不再返回短信。
         available = session.query(SmsCardMappingModel.id).filter(
@@ -123,14 +138,44 @@ def create_app() -> FastAPI:
         ).first() is not None
         session.rollback()
         if not available:
+            record_poll(session, selected_round, secret=settings.secret_key, revoked=True)
             return _fail("兑换码不存在或不可用")
+        observation = record_poll(session, selected_round, parsed=parsed, secret=settings.secret_key)
+        if observation["roundOutcome"] in ("cancelled", "timeout") and payload.round_id:
+            return _fail("本轮监听已结束，请重新开始")
         return {
             "ok": True,
             "phone": phone,
             "hasSms": parsed["hasSms"],
             "code": parsed["code"],
             "content": parsed["content"],
+            **observation,
         }
+
+    @app.post("/api/sms/round/finish")
+    def sms_finish_round(payload: SmsFinishRoundRequest, session: Session = Depends(get_db_session)) -> dict:
+        mapping = session.query(SmsCardMappingModel).filter(
+            SmsCardMappingModel.external_code_norm == normalize_external_code(payload.card_code),
+        ).first()
+        try:
+            outcome = finish_round(
+                session, payload.round_id, external_code_hash=code_hash(payload.card_code, settings.secret_key), reason=payload.reason,
+                mapping_id=mapping.id if mapping else None, phone=mapping.phone if mapping else None,
+            )
+        except SmsRoundError as exc:
+            return _fail(str(exc))
+        return {"ok": True, "outcome": outcome}
+
+    @app.get("/api/sms/admin/statistics", dependencies=[Depends(require_admin)])
+    def sms_number_statistics(
+        q: str = Query("", max_length=40),
+        bucket: Literal["all", "received", "no_code", "low", "untested", "errors"] = "all",
+        sort: Literal["rate", "codes", "misses", "recent"] = "rate",
+        minimum_samples: int = Query(3, alias="minimumSamples", ge=1, le=100),
+        offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200),
+        session: Session = Depends(get_db_session),
+    ) -> dict:
+        return number_statistics(session, q=q, bucket=bucket, sort=sort, minimum=minimum_samples, offset=offset, limit=limit)
 
     # ---- 接码卡密管理（复用同一管理口令）----
     @app.post("/api/sms/admin/mappings/import", dependencies=[Depends(require_admin)])
@@ -330,6 +375,8 @@ def create_app() -> FastAPI:
         if row.status == "reissued":
             return _fail("该兑换码已重发并失效，不可再变更状态")
         row.status = payload.status
+        if payload.status == "disabled":
+            cancel_active_rounds(session, [mapping_id])
         session.commit()
         logger.info("接码管理 action=status mapping_id=%s status=%s", mapping_id, payload.status)
         return {"ok": True}
@@ -356,6 +403,7 @@ def create_app() -> FastAPI:
             note=old.note,
         )
         old.status = "reissued"
+        cancel_active_rounds(session, [mapping_id])
         session.add(fresh)
         session.commit()
         logger.info("接码管理 action=reissue old_id=%s new_id=%s", mapping_id, fresh.id)
@@ -370,6 +418,7 @@ def create_app() -> FastAPI:
         if row is None:
             return _fail("映射不存在")
         session.delete(row)
+        cancel_active_rounds(session, [mapping_id])
         session.commit()
         logger.info("接码管理 action=delete mapping_id=%s", mapping_id)
         return {"ok": True}
@@ -454,5 +503,7 @@ def _batch_mapping_op(session: Session, model, ids: list[int], action: str) -> i
         elif row.status != "reissued":
             row.status = "active" if action == "enable" else "disabled"
             affected += 1
+    if action in ("delete", "disable"):
+        cancel_active_rounds(session, [row.id for row in rows])
     session.commit()
     return affected

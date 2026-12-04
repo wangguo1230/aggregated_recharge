@@ -75,12 +75,13 @@ class SmsAppTests(unittest.TestCase):
         ):
             with self.subTest(path=path):
                 self.assertEqual(self.client.post(path, json={}).status_code, 404)
-        self.assertEqual(set(Base.metadata.tables), {"sms_card_mappings"})
+        self.assertEqual(set(Base.metadata.tables), {"sms_card_mappings", "sms_receive_rounds", "sms_receipts"})
 
     def test_every_admin_operation_requires_authentication(self):
         operations = [
             ("POST", "/session", {}),
             ("GET", "/mappings", None),
+            ("GET", "/statistics", None),
             ("GET", "/mappings/export", None),
             ("POST", "/mappings/import", {"realCards": [self.real_card]}),
             ("POST", "/mappings/lookup", {"externalCodes": ["SM-UNKNOWN"]}),
@@ -257,7 +258,7 @@ class SmsAppTests(unittest.TestCase):
             patch("askwhy_recharge.db.get_engine", return_value=self.engine),
         ):
             init_askwhy_db()
-        self.assertEqual(set(inspect(self.engine).get_table_names()), {"sms_card_mappings", "archived_business"})
+        self.assertEqual(set(inspect(self.engine).get_table_names()), {"sms_card_mappings", "sms_receive_rounds", "sms_receipts", "archived_business"})
 
 
 if __name__ == "__main__":
