@@ -6,7 +6,7 @@ import socket
 import unittest
 from unittest.mock import patch
 
-from curl_cffi import CurlOpt
+from curl_cffi import Curl, CurlOpt, ffi
 
 from askwhy_recharge.sms_client import SmsApiError, fetch_sms_text, parse_sms, validate_query_url
 
@@ -125,6 +125,16 @@ class SmsTransportTests(unittest.TestCase):
         self.assertEqual(get.call_count, 1)
         self.assertEqual(elapsed[0], 25)
 
+    def test_programming_errors_are_not_retried_or_reported_as_supplier_network_errors(self):
+        with patch("askwhy_recharge.sms_client.requests.get", side_effect=TypeError("secret-token")) as get, \
+             self.assertLogs("askwhy_recharge.sms_client", level="ERROR") as logs:
+            with self.assertRaises(SmsApiError) as error:
+                fetch_sms_text("https://sms.example.invalid/secret-token")
+        self.assertEqual(error.exception.code, "SMS_CLIENT_ERROR")
+        self.assertEqual(get.call_count, 1)
+        self.assertNotIn("secret-token", str(error.exception))
+        self.assertNotIn("secret-token", "\n".join(logs.output))
+
 
 class SmsUrlTests(unittest.TestCase):
     def test_unsafe_schemes_authorities_and_private_literals_are_rejected(self):
@@ -152,13 +162,24 @@ class SmsUrlTests(unittest.TestCase):
 
     def test_public_dns_is_pinned_and_environment_proxies_are_not_inherited(self):
         records = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))]
+        rules = []
+        def real_option_check(*args, **kwargs):
+            options = kwargs["curl_options"]
+            rules.append(ffi.string(options[CurlOpt.CONNECT_TO].data))
+            curl = Curl()
+            try:
+                for option, value in options.items():
+                    curl.setopt(option, value)
+            finally:
+                curl.close()
+            self.assertEqual(options[CurlOpt.PROXY], b"")
+            self.assertEqual(options[CurlOpt.NOPROXY], b"")
+            return response()
         with patch("askwhy_recharge.sms_client.socket.getaddrinfo", return_value=records) as dns, \
-             patch("askwhy_recharge.sms_client.requests.get", return_value=response()) as get:
+             patch("askwhy_recharge.sms_client.requests.get", side_effect=real_option_check) as get:
             fetch_sms_text("https://sms.example.invalid/test")
         self.assertEqual(dns.call_count, 1)
-        options = get.call_args.kwargs["curl_options"]
-        self.assertEqual(options[CurlOpt.CONNECT_TO], [b"sms.example.invalid:443:93.184.216.34:443"])
-        self.assertEqual(options[CurlOpt.PROXY], b"")
+        self.assertEqual(rules, [b"sms.example.invalid:443:93.184.216.34:443"])
         self.assertFalse(get.call_args.kwargs["allow_redirects"])
 
 

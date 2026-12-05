@@ -17,11 +17,12 @@ import re
 import socket
 import time
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from threading import BoundedSemaphore
 from urllib.parse import urlsplit, urlunsplit
 
-from curl_cffi import CurlOpt, requests
+from curl_cffi import CurlError, CurlOpt, ffi, lib, requests
 
 logger = logging.getLogger(__name__)
 
@@ -158,6 +159,23 @@ def _resolve_public_address(host: str, port: int, timeout: float) -> str:
     return addresses[0]
 
 
+@contextmanager
+def _connection_options(rule: str, proxy: str):
+    # curl_cffi 不会将 CONNECT_TO 的 Python 列表转成 curl_slist。
+    # 同步 requests.get 关闭其 Curl 句柄后，才释放这份原生列表。
+    entries = lib.curl_slist_append(ffi.NULL, rule.encode("ascii"))
+    if entries == ffi.NULL:
+        raise SmsApiError("接码服务暂时异常，请联系管理员", "SMS_CLIENT_ERROR")
+    try:
+        yield {
+            CurlOpt.CONNECT_TO: entries,
+            CurlOpt.PROXY: proxy.encode("utf-8"),
+            CurlOpt.NOPROXY: b"",  # 配置代理不受环境 NO_PROXY 绕过。
+        }
+    finally:
+        lib.curl_slist_free_all(entries)
+
+
 def fetch_sms_text(
     url: str,
     *,
@@ -181,10 +199,7 @@ def fetch_sms_text(
     # 固定已检查的公网 IP，避免 DNS 二次解析；保留原始 Host、SNI 和证书验证。
     # HTTP 代理也会使用指向该 IP 的 CONNECT 隧道：
     # https://curl.se/libcurl/c/CURLOPT_CONNECT_TO.html
-    curl_options = {
-        CurlOpt.CONNECT_TO: [f"{target_host}:{port}:{target_address}:{port}".encode("ascii")],
-        CurlOpt.PROXY: proxy.encode("utf-8"),  # 不隐式继承环境代理，出站代理由配置决定。
-    }
+    connection_rule = f"{target_host}:{port}:{target_address}:{port}"
     last_error = SmsApiError("接码供应商暂时无法连接，请稍后重试", "SUPPLIER_UNAVAILABLE")
     for attempt in range(1, attempts + 1):
         remaining = deadline - time.monotonic()
@@ -192,17 +207,23 @@ def fetch_sms_text(
             break
         started = time.monotonic()
         try:
-            response = requests.get(
-                target,
-                headers={"Accept": "text/plain"},
-                proxies=proxies,
-                curl_options=curl_options,
-                timeout=remaining,
-                allow_redirects=False,
-            )
-        except Exception as exc:  # noqa: BLE001 - curl_cffi 抛出多种网络异常
+            with _connection_options(connection_rule, proxy) as curl_options:
+                response = requests.get(
+                    target,
+                    headers={"Accept": "text/plain"},
+                    proxies=proxies,
+                    curl_options=curl_options,
+                    timeout=remaining,
+                    allow_redirects=False,
+                )
+        except SmsApiError:
+            raise
+        except (CurlError, OSError) as exc:
             # 异常字符串可能包含带鉴权 token 的 URL，仅记录异常类型。
             logger.warning("接码请求异常 attempt=%s/%s type=%s", attempt, attempts, type(exc).__name__)
+        except Exception as exc:  # 参数或程序异常不伪装成供应商断网，也不重试。
+            logger.error("接码客户端内部异常 type=%s", type(exc).__name__)
+            raise SmsApiError("接码服务暂时异常，请联系管理员", "SMS_CLIENT_ERROR") from None
         else:
             elapsed = round(time.monotonic() - started, 3)
             logger.info("接码请求完成 status=%s %ss", response.status_code, elapsed)
