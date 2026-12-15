@@ -3,6 +3,9 @@
 from dataclasses import replace
 import csv
 import io
+import json
+from types import SimpleNamespace
+from uuid import uuid4
 import unittest
 from unittest.mock import patch
 
@@ -136,6 +139,50 @@ class SmsAppTests(unittest.TestCase):
         self.assertEqual(lookup["total"], 2)
         self.assertEqual(lookup["results"][0]["realCard"], self.real_card)
         self.assertEqual(self.admin("GET", "/mappings", params={"q": "5550001111"}).json()["count"], 1)
+
+    def test_escaped_sms8_import_is_canonical_and_idempotent(self):
+        plain = "+19379369278----https://api.sms8.net/api/record?token=example-token"
+        escaped = "\ufeff +19379369278 ---- https\\://api.sms8.net/api/record?token=example-token\\\u00a0"
+        result = self.admin("POST", "/mappings/import", json={"realCards":[escaped,plain]}).json()
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["created"],1)
+        self.assertEqual(result["results"][1]["status"],"duplicate")
+        with self.sessions() as session:
+            row=session.query(SmsCardMappingModel).one()
+            self.assertEqual(FernetSecretCipher(self.settings.secret_key).decrypt(row.real_card_encrypted),plain)
+        again=self.admin("POST","/mappings/import",json={"realCards":[plain]}).json()
+        self.assertEqual(again["created"],0)
+        self.assertEqual(again["results"][0]["externalCode"],result["results"][0]["externalCode"])
+
+    def test_sms8_full_fetch_waits_for_code_and_keeps_deduplicated_statistics(self):
+        raw="+19379369278----https://api.sms8.net/api/record?token=example-token"
+        imported=self.admin("POST","/mappings/import",json={"realCards":[raw]}).json()
+        code=imported["results"][0]["externalCode"]
+        rid=str(uuid4())
+        def response(content):
+            body={"code":0,"msg":"success","data":{"code":content,"code_time":"","expired_date":"2099-03-11 00:00:00"}}
+            return SimpleNamespace(status_code=200,text=json.dumps(body),headers={"Content-Type":"application/json"})
+        def poll(content, round_id=rid):
+            with patch("askwhy_recharge.sms_client._resolve_public_address",return_value="93.184.216.34"),patch("askwhy_recharge.sms_client.requests.get",return_value=response(content)):
+                return self.client.post("/api/sms/fetch",json={"cardCode":code,"roundId":round_id}).json()
+        waiting=poll("")
+        self.assertTrue(waiting["ok"])
+        self.assertFalse(waiting["hasSms"])
+        ordinary=poll("Your service is active.")
+        self.assertTrue(ordinary["hasSms"])
+        self.assertEqual(ordinary["code"],"")
+        self.assertEqual(ordinary["roundOutcome"],"pending")
+        received=poll("012345")
+        self.assertEqual(received["code"],"012345")
+        self.assertEqual(received["roundOutcome"],"code")
+        self.assertTrue(poll("012345")["isNew"])
+        self.assertFalse(poll("012345",str(uuid4()))["isNew"])
+        stats=self.admin("GET","/statistics").json()["summary"]
+        self.assertEqual(stats["codeRounds"],1)
+        self.assertEqual(stats["uniqueCodeCount"],1)
+        self.assertEqual(stats["uniqueSmsCount"],2)
+        self.assertNotIn("example-token",json.dumps(received))
+        self.assertNotIn('"data"',json.dumps(received))
 
     def test_supplier_failure_is_a_business_error_without_sms_content(self):
         code = self.import_card()

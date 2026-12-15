@@ -127,7 +127,7 @@ def create_app() -> FastAPI:
                 timeout=settings.request_timeout_seconds,
                 retry_attempts=settings.request_retry_attempts,
             )
-            parsed = parse_sms(text)
+            parsed = parse_sms(text, supplier_url=url)
         except SmsApiError as exc:
             record_poll(session, selected_round, secret=settings.secret_key, error_code=exc.code)
             return {**_fail(str(exc)), "errorCode": exc.code}

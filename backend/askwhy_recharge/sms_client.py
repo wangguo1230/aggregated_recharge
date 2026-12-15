@@ -1,9 +1,11 @@
 """接码短信查询客户端（出站走 curl_cffi，由后端代理查询供应商）。
 
 接码卡密形如 `手机号----查询URL`（例：`13527097093----https://api.k8sms.com/q/<token>`）。
-查询 URL 自带鉴权 token，直接 GET 即可，返回纯文本：
+查询 URL 自带鉴权 token，直接 GET；常规供应商返回纯文本：
 - 无短信：形如「没有获取到有效短信，过期时间：2026-07-08 14:34:00」
 - 有短信：短信全文（含验证码）
+
+api.sms8.net/api/record 使用显式 JSON 适配，不向其他供应商放开 JSON。
 
 URL 绝不暴露给客户端：仅后端解密后用于出站请求。
 """
@@ -81,11 +83,14 @@ class SmsApiError(RuntimeError):
 def split_card(real_card: str) -> tuple[str, str]:
     """拆解真实接码卡密为 (手机号, 查询URL)；格式非法返回 ("", "")。"""
 
-    text = str(real_card or "").strip()
+    text = str(real_card or "").strip().lstrip("\ufeff").strip()
     if CARD_SEPARATOR not in text:
         return "", ""
     phone, _, url = text.partition(CARD_SEPARATOR)
-    return phone.strip(), url.strip()
+    url = url.strip().lstrip("\ufeff").strip().rstrip("\\").rstrip()
+    # 只恢复协议分隔符的粘贴转义；不删除主机、路径、参数内部的反斜杠。
+    url = re.sub(r"^(https?)\\?:(?:\\?/){2}", lambda match: match.group(1).lower() + "://", url, flags=re.IGNORECASE)
+    return phone.strip(), url
 
 
 def _is_public_address(address: str) -> bool:
@@ -116,7 +121,7 @@ def validate_query_url(url: str) -> str:
         parsed = urlsplit(target)
         host = (parsed.hostname or "").encode("idna").decode("ascii").lower().rstrip(".")
         if (
-            not target or len(target) > 2048 or any(ord(char) <= 32 for char in target)
+            not target or len(target) > 2048 or any(ord(char) <= 32 or char.isspace() for char in target)
             or "\\" in target or parsed.scheme not in ("http", "https")
             or not host or parsed.username is not None or parsed.password is not None or parsed.fragment
             or parsed.port not in (None, 80, 443)
@@ -176,6 +181,15 @@ def _connection_options(rule: str, proxy: str):
         lib.curl_slist_free_all(entries)
 
 
+def _is_sms8_url(url: str) -> bool:
+    parsed = urlsplit(url)
+    return (
+        parsed.scheme == "https" and (parsed.hostname or "").lower().rstrip(".") == "api.sms8.net"
+        and parsed.port in (None, 443) and parsed.path == "/api/record"
+        and parsed.username is None and parsed.password is None and not parsed.fragment
+    )
+
+
 def fetch_sms_text(
     url: str,
     *,
@@ -184,13 +198,14 @@ def fetch_sms_text(
     retry_attempts: int = 2,
     retry_interval_seconds: float = 1.5,
 ) -> str:
-    """仅接受成功的纯文本响应；重试共享预算，错误与日志均不包含查询 URL。"""
+    """接受纯文本或已适配供应商的 JSON；重试共享预算，不输出查询 URL。"""
 
     target = validate_query_url(url)
     proxies = {"http": proxy, "https": proxy} if proxy else None
     attempts = min(3, max(1, int(retry_attempts)))
     deadline = time.monotonic() + min(_MAX_REQUEST_SECONDS, max(1, timeout))
     parsed = urlsplit(target)
+    sms8 = _is_sms8_url(target)
     host = parsed.hostname or ""
     port = parsed.port or (443 if parsed.scheme == "https" else 80)
     address = _resolve_public_address(host, port, deadline - time.monotonic())
@@ -210,7 +225,7 @@ def fetch_sms_text(
             with _connection_options(connection_rule, proxy) as curl_options:
                 response = requests.get(
                     target,
-                    headers={"Accept": "text/plain"},
+                    headers={"Accept": "application/json" if sms8 else "text/plain"},
                     proxies=proxies,
                     curl_options=curl_options,
                     timeout=remaining,
@@ -233,7 +248,8 @@ def fetch_sms_text(
                 raise SmsApiError("接码查询地址已失效，请联系管理员", "SUPPLIER_INVALID")
             if 200 <= response.status_code < 300:
                 content_type = response.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
-                if content_type and content_type != "text/plain":
+                allowed_types = ("text/plain", "application/json") if sms8 else ("text/plain",)
+                if content_type and content_type not in allowed_types:
                     raise SmsApiError("接码供应商返回了非短信响应，请稍后重试", "SUPPLIER_BAD_RESPONSE")
                 text = response.text or ""
                 if len(text) > _MAX_TEXT_LENGTH:
@@ -249,7 +265,56 @@ def fetch_sms_text(
     raise last_error
 
 
-def parse_sms(text: str, *, now: datetime | None = None) -> dict:
+def parse_sms(text: str, *, now: datetime | None = None, supplier_url: str = "") -> dict:
+    if supplier_url and _is_sms8_url(supplier_url):
+        return _parse_sms8(text, now=now)
+    return _parse_text_sms(text, now=now)
+
+
+def _parse_supplier_time(value: str) -> datetime:
+    try:
+        parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except (ValueError, TypeError):
+        raise SmsApiError("接码供应商时间格式异常，请联系管理员", "SUPPLIER_BAD_RESPONSE") from None
+    return parsed.replace(tzinfo=_BEIJING) if parsed.tzinfo is None else parsed
+
+
+def _parse_sms8(text: str, *, now: datetime | None = None) -> dict:
+    if len(text) > _MAX_TEXT_LENGTH:
+        raise SmsApiError("接码供应商响应过长，请联系管理员", "SUPPLIER_BAD_RESPONSE")
+    try:
+        payload = json.loads(text.strip().lstrip("\ufeff"))
+    except (ValueError, TypeError):
+        raise SmsApiError("接码供应商响应格式异常，请联系管理员", "SUPPLIER_BAD_RESPONSE") from None
+    if not isinstance(payload, dict) or type(payload.get("code")) is not int or not isinstance(payload.get("msg"), str):
+        raise SmsApiError("接码供应商响应格式异常，请联系管理员", "SUPPLIER_BAD_RESPONSE")
+    message = payload["msg"].strip()
+    # msg 仅用于识别错误，绝不拼进短信正文或直接返回给客户。
+    if _EXPIRED_PATTERN.search(message) or re.search(r"已过期|已到期|\bexpired\b", message, re.IGNORECASE):
+        raise SmsApiError("接码号码已过期，请联系管理员", "SUPPLIER_EXPIRED")
+    if _INVALID_PATTERN.search(message) or re.search(
+        r"(?:token|key|credential|link|参数|卡密|凭证|链接|号码).{0,30}(?:不存在|无效|为空|错误|失效|not exist|not found|missing|invalid)|unauthorized|forbidden",
+        message, re.IGNORECASE,
+    ):
+        raise SmsApiError("接码查询凭证无效，请联系管理员", "SUPPLIER_INVALID")
+    if payload["code"] != 0:
+        raise SmsApiError("接码供应商暂时不可用，请稍后重试", "SUPPLIER_UNAVAILABLE")
+    data = payload.get("data")
+    if not isinstance(data, dict) or not all(isinstance(data.get(key), str) for key in ("code", "expired_date")):
+        raise SmsApiError("接码供应商响应格式异常，请联系管理员", "SUPPLIER_BAD_RESPONSE")
+    current = now or datetime.now(_BEIJING)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=_BEIJING)
+    if _parse_supplier_time(data["expired_date"]) <= current:
+        raise SmsApiError("接码号码已过期，请联系管理员", "SUPPLIER_EXPIRED")
+    # code_time 是元数据，不进入正文；供应商改变其时间表示不会改变短信指纹。
+    content = data["code"].strip()
+    if re.fullmatch(r"[A-Za-z0-9]{4,8}", content) and any(char.isdigit() for char in content):
+        return {"hasSms": True, "code": content, "content": content}
+    return _parse_text_sms(content, now=current, allow_unsigned=True)
+
+
+def _parse_text_sms(text: str, *, now: datetime | None = None, allow_unsigned: bool = False) -> dict:
     """解析接码响应文本，返回 {hasSms, code, content}。
 
     已知等待状态返回空结果；错误、过期和无法识别的响应抛出脱敏异常。
@@ -307,6 +372,6 @@ def parse_sms(text: str, *, now: datetime | None = None) -> dict:
 
     # 带短信签名或供应商时间戳的非验证码短信可以展示，但不猜测其中的数字。
     has_sms_format = bool(re.match(r"^(?:【[^】\r\n]+】|\[\d{4}-\d{2}-\d{2}[T ])", content))
-    if not code and not has_sms_format:
+    if not code and not has_sms_format and not allow_unsigned:
         raise SmsApiError("接码供应商响应无法识别，请联系管理员", "SUPPLIER_BAD_RESPONSE")
     return {"hasSms": True, "code": code, "content": content}

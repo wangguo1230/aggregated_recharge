@@ -20,20 +20,20 @@ from askwhy_recharge.sms_client import SmsApiError, fetch_sms_text
 
 
 @contextmanager
-def local_proxy(tls=False):
+def local_proxy(tls=False, body_text="验证码 654321", content_type="text/plain", hostname="sms.example.invalid"):
     observed = {"connect": [], "requests": [], "sni": []}
     with tempfile.TemporaryDirectory(prefix="sms-tls-test-") as directory:
         context = None
         ca = Path(directory) / "ca.pem"
         if tls:
             key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-            name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "sms.example.invalid")])
+            name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, hostname)])
             now = datetime.now(timezone.utc)
             cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name)
                 .public_key(key.public_key()).serial_number(x509.random_serial_number())
                 .not_valid_before(now-timedelta(minutes=1)).not_valid_after(now+timedelta(days=1))
                 .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
-                .add_extension(x509.SubjectAlternativeName([x509.DNSName("sms.example.invalid")]), critical=False)
+                .add_extension(x509.SubjectAlternativeName([x509.DNSName(hostname)]), critical=False)
                 .sign(key, hashes.SHA256()))
             ca.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
             key_file = Path(directory) / "key.pem"
@@ -63,8 +63,8 @@ def local_proxy(tls=False):
                     while line := stream.readline().strip():
                         headers.append(line.decode())
                     observed["requests"].append((request, headers))
-                    body = "验证码 654321".encode()
-                    connection.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\nContent-Length: " + str(len(body)).encode() + b"\r\n\r\n" + body)
+                    body = body_text.encode()
+                    connection.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: " + content_type.encode() + b"; charset=utf-8\r\nConnection: close\r\nContent-Length: " + str(len(body)).encode() + b"\r\n\r\n" + body)
                 except OSError:
                     # 客户端拒绝测试证书后可能在 TLS 握手完成与 HTTP 发送之间断开。
                     if not context: raise
