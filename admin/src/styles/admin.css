@@ -152,3 +152,7 @@ body {
   white-space: normal;
   overflow-wrap: anywhere;
 }
+@media (max-width: 760px) {
+  .admin-card .el-pagination { flex-wrap: wrap; justify-content: center; row-gap: 8px; }
+  .admin-card .el-pagination__total { flex-basis: 100%; margin-right: 0; justify-content: center; }
+}

@@ -170,7 +170,7 @@
           </template>
         </el-table-column>
       </el-table>
-      <el-pagination v-model:current-page="smsPage" :page-size="SMS_PAGE_SIZE" :total="smsTotal" layout="total, prev, pager, next" @current-change="loadSmsMappings" />
+      <el-pagination v-model:current-page="smsPage" :page-size="SMS_PAGE_SIZE" :pager-count="5" :total="smsTotal" layout="total, prev, pager, next" @current-change="loadSmsMappings" />
     </div>
   </div>
 </template>
