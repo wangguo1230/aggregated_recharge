@@ -63,11 +63,11 @@ _DNS_SLOTS = BoundedSemaphore(4)
 _CODE_VALUE = r"(?<![A-Za-z0-9])([A-Za-z0-9]{4,8})(?![A-Za-z0-9/:-])"
 _CODE_LABEL = r"(?:verification\s+code|security\s+code|one[- ]time\s+(?:code|password)|验证码|校验码|动态码|otp|code)"
 _LABEL_BEFORE_CODE = re.compile(
-    _CODE_LABEL + r"\s*(?:(?:is|为|是)\s*)?[:：=]?\s*[\[【(（]?\s*" + _CODE_VALUE,
+    _CODE_LABEL + r"\s*(?:(?:is|为|是)\s*)?[:：=]?\s*[\[【(（]?\s*(?:G-)?" + _CODE_VALUE,
     re.IGNORECASE,
 )
 _LABEL_AFTER_CODE = re.compile(
-    _CODE_VALUE + r"\s*(?:is\s+your|为|是)\s*" + _CODE_LABEL, re.IGNORECASE,
+    _CODE_VALUE + r"\s*(?:is\s+your|[为是](?:您|你)?的?)\s*(?:Google\s*)?" + _CODE_LABEL, re.IGNORECASE,
 )
 _BARE_CODE = re.compile(r"[0-9]{4,8}")
 

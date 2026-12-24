@@ -57,7 +57,7 @@ body {
   flex-direction: column;
   gap: 18px;
 }
-.admin-workspace { display: grid; gap: 24px; min-width: 0; }
+.admin-workspace { display: grid; grid-template-columns: minmax(0, 1fr); gap: 24px; min-width: 0; }
 .admin-section-nav { display: flex; align-items: center; justify-content: space-between; gap: 16px; border-bottom: 1px solid #d7ded6; }
 .admin-section-nav > div { display: flex; gap: 24px; }
 .admin-section-nav > div > button { padding: 0 2px 15px; border: 0; border-bottom: 3px solid transparent; background: transparent; font-size: 16px; font-weight: 650; color: #64726c; cursor: pointer; }
@@ -66,6 +66,8 @@ body {
 .admin-section-nav button:focus-visible { outline: 2px solid #28677a; outline-offset: 4px; }
 @media (max-width: 760px) { .admin-main { width: calc(100vw - 24px); margin: 16px auto; } .admin-topbar { padding: 0 16px; } }
 .admin-card {
+  min-width: 0;
+  box-sizing: border-box;
   background: #fff;
   border: 1px solid #d7ded6;
   border-radius: 8px;
@@ -75,6 +77,7 @@ body {
 
 .admin-card__head {
   display: flex;
+    flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
@@ -100,6 +103,8 @@ body {
 
 .admin-toolbar {
   display: flex;
+  flex-wrap: wrap;
+  max-width: 100%;
   align-items: center;
   gap: 8px;
 }
@@ -117,6 +122,7 @@ body {
 
 .admin-result-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 12px;
   margin: 4px 0 12px;
@@ -138,4 +144,11 @@ body {
 }
 .admin-card .el-form-item {
   margin-bottom: 14px;
+}
+.admin-card .el-form-item__label {
+  max-width: 100%;
+  height: auto;
+  line-height: 1.6;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }

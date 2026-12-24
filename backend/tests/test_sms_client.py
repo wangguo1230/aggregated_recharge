@@ -23,6 +23,10 @@ class SmsParsingTests(unittest.TestCase):
             ("Your verification code is AB12CD", "AB12CD"),
             ("Your code:123456", "123456"),
             ("654321 is your verification code", "654321"),
+            ("G-654321 is your Google verification code.", "654321"),
+            ("G-012345 是您的 Google 验证码。", "012345"),
+            ("G-123456 是你的Google验证码。请勿转发", "123456"),
+            ("Your Google verification code is G-012345", "012345"),
             ("验证码：【012345】请勿泄露", "012345"),
             ("654321", "654321"),
         ]
@@ -45,6 +49,7 @@ class SmsParsingTests(unittest.TestCase):
             ("<html>request id 12345</html>", "SUPPLIER_BAD_RESPONSE"),
             ('{"success":false,"code":12345}', "SUPPLIER_BAD_RESPONSE"),
             ("upstream request id 12345", "SUPPLIER_BAD_RESPONSE"),
+            ("Google request ID G-123456", "SUPPLIER_BAD_RESPONSE"),
             ("HTTP500", "SUPPLIER_BAD_RESPONSE"),
             ("ERROR404", "SUPPLIER_BAD_RESPONSE"),
             ("没有获取到授权 token", "SUPPLIER_BAD_RESPONSE"),
