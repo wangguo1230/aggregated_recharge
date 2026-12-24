@@ -69,14 +69,14 @@ export interface SmsImportResultItem {
 export async function importSmsMappings(
   realCards: string[],
   note = '',
-): Promise<{ created: number; total: number; results: SmsImportResultItem[] }> {
-  const { data } = await api.post<BaseResult & { created: number; total: number; results: SmsImportResultItem[] }>(
+): Promise<{ created: number; total: number; ignoredLines: number; results: SmsImportResultItem[] }> {
+  const { data } = await api.post<BaseResult & { created: number; total: number; ignoredLines?: number; results: SmsImportResultItem[] }>(
     '/sms/admin/mappings/import',
     { realCards, note },
     { timeout: IMPORT_TIMEOUT },
   );
   const r = unwrap(data);
-  return { created: r.created, total: r.total, results: r.results };
+  return { created: r.created, total: r.total, ignoredLines: r.ignoredLines || 0, results: r.results };
 }
 
 export async function listSmsMappings(q = '', offset = 0, limit = 100): Promise<{ items: SmsMappingItem[]; total: number }> {

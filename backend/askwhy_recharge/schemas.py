@@ -49,8 +49,8 @@ class SmsFinishRoundRequest(BaseModel):
 
 
 class SmsImportMappingsRequest(BaseModel):
-    # 真实接码卡密列表，每条形如 手机号----查询URL；系统为每条生成兑换码。
-    real_cards: list[str] = Field(..., alias="realCards", max_length=500)
+    # 最多 500 条资源；额外容纳国家区号等说明行，也允许一项为完整文件。
+    real_cards: list[str] = Field(..., alias="realCards", max_length=1000)
     note: str = Field("", max_length=255)
 
     model_config = {"populate_by_name": True}

@@ -84,9 +84,10 @@ def split_card(real_card: str) -> tuple[str, str]:
     """拆解真实接码卡密为 (手机号, 查询URL)；格式非法返回 ("", "")。"""
 
     text = str(real_card or "").strip().lstrip("\ufeff").strip()
-    if CARD_SEPARATOR not in text:
+    parts = re.split(r"----|\|", text, maxsplit=1)
+    if len(parts) != 2:
         return "", ""
-    phone, _, url = text.partition(CARD_SEPARATOR)
+    phone, url = parts
     url = url.strip().lstrip("\ufeff").strip().rstrip("\\").rstrip()
     # 只恢复协议分隔符的粘贴转义；不删除主机、路径、参数内部的反斜杠。
     url = re.sub(r"^(https?)\\?:(?:\\?/){2}", lambda match: match.group(1).lower() + "://", url, flags=re.IGNORECASE)

@@ -34,19 +34,25 @@
         </div>
       </div>
       <el-form label-position="top" @submit.prevent>
-        <el-form-item label="接码卡密（每行一个，格式 手机号----查询URL，最多 500）">
+        <el-form-item label="接码卡密（每行一条，支持 手机号----查询URL 或 手机号|查询URL，最多 500 条号码）">
           <el-input
             v-model="smsImportRaw"
             type="textarea"
             :rows="4"
+            :disabled="smsImporting || smsFileReading"
             resize="vertical"
             placeholder="13527097093----https://api.k8sms.com/q/xxxxxxxx"
           />
         </el-form-item>
+        <div style="margin: -8px 0 18px; font-size: 12px; color: var(--recharge-muted)">
+          <input ref="smsFileInput" type="file" accept=".txt,text/plain" hidden @change="handleSmsImportFile" />
+          <el-button :disabled="smsImporting" :loading="smsFileReading" size="small" @click="smsFileInput?.click()">选择 TXT 文件</el-button>
+          <span style="margin-left: 10px">也可粘贴文件全文，自动识别国家区号和整组链接说明。</span>
+        </div>
         <el-form-item label="备注（可选）">
           <el-input v-model.trim="smsImportNote" maxlength="255" placeholder="例如 批次/来源" style="max-width: 360px" />
         </el-form-item>
-        <el-button :loading="smsImporting" type="primary" @click="handleSmsImport">导入并生成兑换码</el-button>
+        <el-button :loading="smsImporting" :disabled="smsFileReading" type="primary" @click="handleSmsImport">导入并生成兑换码</el-button>
       </el-form>
 
       <template v-if="smsImportResults.length">
@@ -189,6 +195,8 @@ const smsLookupLoading = ref(false);
 const smsLookupResults = ref<LookupResultItem[]>([]);
 const smsLookupFound = computed(() => smsLookupResults.value.filter((r) => r.found).length);
 const smsImportRaw = ref('');
+const smsFileInput = ref<HTMLInputElement | null>(null);
+const smsFileReading = ref(false);
 const smsImportNote = ref('');
 const smsImporting = ref(false);
 const smsImportResults = ref<SmsImportResultItem[]>([]);
@@ -367,8 +375,29 @@ function copyNewSmsExternals() {
   void copyText(codes.join('\n'));
 }
 
+async function handleSmsImportFile(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  if (!file) return;
+  smsFileReading.value = true;
+  try {
+    if (file.size > 2 * 1024 * 1024) throw new Error('TXT 文件不能超过 2 MB');
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer());
+    if (text.includes('\0')) throw new Error('文件不是有效的文本文件');
+    if (!text.trim()) throw new Error('TXT 文件没有可导入内容');
+    smsImportRaw.value = text;
+    ElMessage.success('文件已读取，请检查内容后点击导入');
+  } catch (cause) {
+    ElMessage.error(cause instanceof TypeError ? '无法读取，请使用 UTF-8 编码的 TXT 文件' : (cause as Error).message);
+  } finally {
+    input.value = '';
+    smsFileReading.value = false;
+  }
+}
+
 async function handleSmsImport() {
-  const cards = Array.from(new Set(smsImportRaw.value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean)));
+  if (smsFileReading.value) return;
+  const cards = smsImportRaw.value.split(/\r\n?|\n/).map(s => s.trim()).filter(Boolean);
   if (!cards.length) {
     ElMessage.warning('请至少输入一个接码卡密');
     return;
@@ -378,7 +407,7 @@ async function handleSmsImport() {
     const r = await importSmsMappings(cards, smsImportNote.value);
     smsImportResults.value = r.results;
     smsImportCreated.value = r.created;
-    ElMessage.success(`导入完成，新建 ${r.created} 条`);
+    ElMessage.success(`导入完成，新建 ${r.created} 条${r.ignoredLines ? `，已跳过 ${r.ignoredLines} 行说明` : ''}`);
     smsImportRaw.value = '';
     await loadSmsMappings();
   } catch (error) {

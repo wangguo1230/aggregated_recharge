@@ -184,6 +184,29 @@ class SmsAppTests(unittest.TestCase):
         self.assertNotIn("example-token",json.dumps(received))
         self.assertNotIn('"data"',json.dumps(received))
 
+    def test_pipe_batch_import_ignores_metadata_and_matches_canonical_reimports(self):
+        records=[f"555000{i:04d}|https://token.sms666.top/api/get_sms?token=example-{i}" for i in range(125)]
+        file_text="国家区号：+1\n"+"\n".join(records)+"\n\n本组万能链接：https://token.sms666.top/group/example"
+        with patch("askwhy_recharge.sms_client.requests.get",side_effect=AssertionError("Import must not fetch supplier URLs")):
+            result=self.admin("POST","/mappings/import",json={"realCards":[file_text]}).json()
+        self.assertTrue(result["ok"])
+        self.assertEqual((result["created"],result["total"],result["ignoredLines"]),(125,125,2))
+        with self.sessions() as session:
+            rows=session.query(SmsCardMappingModel).order_by(SmsCardMappingModel.id).all()
+            self.assertEqual(len(rows),125)
+            for i,row in enumerate(rows):
+                self.assertEqual(row.phone,f"+1555000{i:04d}")
+                self.assertEqual(FernetSecretCipher(self.settings.secret_key).decrypt(row.real_card_encrypted),f"+1555000{i:04d}----https://token.sms666.top/api/get_sms?token=example-{i}")
+        again=self.admin("POST","/mappings/import",json={"realCards":["+15550000000----https://token.sms666.top/api/get_sms?token=example-0"]}).json()
+        self.assertEqual(again["created"],0)
+        self.assertEqual(again["results"][0]["externalCode"],result["results"][0]["externalCode"])
+
+    def test_too_many_records_or_metadata_only_file_do_not_write_partial_data(self):
+        for cards in (["国家区号：+1"]+[self.real_card]*501,["国家区号：+1","本组万能链接：https://sms.example.invalid/group"]):
+            result=self.admin("POST","/mappings/import",json={"realCards":cards}).json()
+            self.assertFalse(result["ok"])
+            with self.sessions() as session:self.assertEqual(session.query(SmsCardMappingModel).count(),0)
+
     def test_supplier_failure_is_a_business_error_without_sms_content(self):
         code = self.import_card()
         with patch("askwhy_recharge.app.fetch_sms_text", return_value="<html>request id 12345 secret-token</html>"):

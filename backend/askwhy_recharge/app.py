@@ -30,6 +30,7 @@ from .schemas import (
     SmsVerifyRequest,
 )
 from .settings import load_askwhy_settings
+from .sms_import import parse_import_cards
 from .sms_client import SmsApiError, fetch_sms_text, parse_sms, split_card, validate_query_url
 from .sms_statistics import SmsRoundError, begin_round, cancel_active_rounds, code_hash, finish_round, number_statistics, record_poll
 
@@ -184,13 +185,15 @@ def create_app() -> FastAPI:
         payload: SmsImportMappingsRequest, session: Session = Depends(get_db_session)
     ) -> dict:
         note = payload.note.strip()[:255]
+        try:
+            batch = parse_import_cards(payload.real_cards)
+        except SmsApiError as exc:
+            return _fail(str(exc))
+        if not batch.cards:
+            return _fail("没有可导入的号码，请检查文件内容")
         seen_in_batch: set[str] = set()
         prepared: list[tuple[str, str, str, str]] = []
-        for raw in payload.real_cards:
-            real = str(raw or "").strip()
-            if not real:
-                continue
-            phone, url = split_card(real)
+        for phone, url in batch.cards:
             try:
                 if not re.fullmatch(r"\+?[0-9]{5,20}", phone):
                     raise SmsApiError("手机号应为 5～20 位数字，可带 + 前缀")
@@ -262,7 +265,7 @@ def create_app() -> FastAPI:
             return _fail("导入未保存，所有新卡密均已回滚，请稍后重试")
         created = sum(1 for result in results if result["status"] == "created")
         logger.info("接码管理 action=import created=%s total=%s", created, len(results))
-        return {"ok": True, "created": created, "total": len(results), "results": results}
+        return {"ok": True, "created": created, "total": len(results), "ignoredLines": batch.ignored_lines, "results": results}
 
     @app.get("/api/sms/admin/mappings", dependencies=[Depends(require_admin)])
     def sms_list_mappings(

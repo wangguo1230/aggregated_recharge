@@ -15,16 +15,17 @@ for (const declaration of [...parsed.statements].reverse().filter(ts.isImportDec
 const script = ts.transpileModule(source + `
 globalThis.view = {
   authed, smsMappings, smsTotal, smsPage, smsSearch, smsSelected, smsAppliedSearch,
-  loadSmsMappings, exportSmsDual, handleLogout,
+  loadSmsMappings, exportSmsDual, handleLogout, smsImportRaw, smsFileReading, handleSmsImportFile, handleSmsImport,
 };`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 
 function harness(t) {
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  const lists = [], exports = [], downloads = [], blobs = [];
+  const lists = [], exports = [], downloads = [], blobs = [], imports = [], notices = [];
   const context = vm.createContext({
     ref: vue.ref, computed: vue.computed, onMounted: () => {},
-    ElMessage: { success() {}, error() {}, warning() {} }, ElMessageBox: {},
-    setAdminToken() {}, Blob, setTimeout,
+    ElMessage: Object.fromEntries(['success', 'error', 'warning'].map(kind => [kind, message => notices.push({ kind, message })])), ElMessageBox: {},
+    setAdminToken() {}, Blob, setTimeout, TextDecoder, TypeError,
+    importSmsMappings: async (cards, note) => { imports.push({ cards, note }); return { created: 2, total: 2, ignoredLines: 2, results: [] }; },
     listSmsMappings: (q, offset, limit) => new Promise((resolve, reject) => lists.push({ q, offset, limit, resolve, reject })),
     exportSmsMappings: q => new Promise((resolve, reject) => exports.push({ q, resolve, reject })),
     URL: { createObjectURL(blob) { blobs.push(blob); return 'blob:test'; }, revokeObjectURL() {} },
@@ -36,7 +37,7 @@ function harness(t) {
   vm.runInContext(script, context);
   const view = context.view;
   view.authed.value = true;
-  return { view, lists, exports, downloads, blobs };
+  return { view, lists, exports, downloads, blobs, imports, notices };
 }
 
 const flush = async () => { await Promise.resolve(); await Promise.resolve(); };
@@ -98,4 +99,53 @@ test('export selected only includes selected rows and does not fetch all records
   assert.match(text, /SM-TEST-7/);
   assert.doesNotMatch(text, /SM-TEST-1/);
   assert.equal(h.downloads[0], 'sms-dual-selected-1.csv');
+});
+
+
+test('TXT file selection loads UTF-8 text without submitting it', async t => {
+  const h = harness(t);
+  const text = '国家区号：+1\n5550001111|https://sms.example.invalid/example';
+  const bytes = new TextEncoder().encode(text);
+  const input = { value: 'chosen.txt', files: [{ size: bytes.length, arrayBuffer: async () => bytes.buffer }] };
+  await h.view.handleSmsImportFile({ target: input });
+  assert.equal(h.view.smsImportRaw.value, text);
+  assert.equal(h.imports.length, 0);
+  assert.equal(input.value, '');
+});
+
+test('invalid, binary and oversized TXT files preserve the previous import text', async t => {
+  const h = harness(t); h.view.smsImportRaw.value = 'keep previous text';
+  for (const bytes of [Uint8Array.of(255), new TextEncoder().encode('binary\0data'), new TextEncoder().encode('  ')]) {
+    const input = { value: 'bad.txt', files: [{ size: bytes.length, arrayBuffer: async () => bytes.buffer }] };
+    await h.view.handleSmsImportFile({ target: input });
+    assert.equal(h.view.smsImportRaw.value, 'keep previous text');
+    assert.equal(input.value, '');
+  }
+  await h.view.handleSmsImportFile({ target: { value: 'big.txt', files: [{ size: 2*1024*1024+1, arrayBuffer: async () => { throw Error('must not read'); } }] } });
+  assert.equal(h.view.smsImportRaw.value, 'keep previous text');
+  assert.equal(h.notices.filter(item => item.kind === 'error').length, 4);
+});
+
+test('pasted file retains repeated country headers and reports ignored metadata', async t => {
+  const h = harness(t);
+  h.view.smsImportRaw.value = '国家区号：+1\r5550001111|https://sms.example.invalid/a\r国家区号：+44\r7700900123|https://sms.example.invalid/b\r国家区号：+1';
+  const pending = h.view.handleSmsImport(); await flush();
+  assert.equal(h.imports[0].cards.length, 5);
+  assert.equal(h.imports[0].cards[0], h.imports[0].cards[4]);
+  h.lists[0].resolve({ items: [], total: 0 }); await pending;
+  assert.ok(h.notices.some(item => item.message.includes('跳过 2 行说明')));
+});
+
+
+test('pending file reads prevent submission of the previous batch', async t => {
+  const h = harness(t); h.view.smsImportRaw.value = 'previous batch';
+  let complete;
+  const bytes = new TextEncoder().encode('5550001111|https://sms.example.invalid/new');
+  const reading = h.view.handleSmsImportFile({ target: { value: 'new.txt', files: [{ size: bytes.length, arrayBuffer: () => new Promise(resolve => { complete = resolve; }) }] } });
+  assert.equal(h.view.smsFileReading.value, true);
+  await h.view.handleSmsImport();
+  assert.equal(h.imports.length, 0);
+  complete(bytes.buffer); await reading;
+  assert.equal(h.view.smsFileReading.value, false);
+  assert.equal(h.view.smsImportRaw.value, new TextDecoder().decode(bytes));
 });
