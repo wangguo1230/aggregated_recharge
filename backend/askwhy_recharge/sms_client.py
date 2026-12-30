@@ -62,7 +62,7 @@ _DNS_SLOTS = BoundedSemaphore(4)
 
 # 有标签的验证码优先提取，避免把订单号、日期和错误编号当作验证码。
 _CODE_VALUE = r"(?<![A-Za-z0-9])([A-Za-z0-9]{4,8})(?![A-Za-z0-9/:-])"
-_CODE_LABEL = r"(?:verification\s+code|security\s+code|one[- ]time\s+(?:code|password)|验证码|校验码|动态码|otp|code)"
+_CODE_LABEL = r"(?:verification\s+code|security\s+code|one[- ]time\s+(?:code|password)|验证(?:代码|码)|校验码|动态码|otp|code)"
 _LABEL_BEFORE_CODE = re.compile(
     _CODE_LABEL + r"\s*(?:(?:is|为|是)\s*)?[:：=]?\s*[\[【(（]?\s*(?:G-)?" + _CODE_VALUE,
     re.IGNORECASE,

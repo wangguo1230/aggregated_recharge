@@ -16,6 +16,18 @@ def response(status=200, text="验证码：654321", content_type="text/plain; ch
 
 
 class SmsParsingTests(unittest.TestCase):
+    def test_chinese_verification_code_phrase_with_supplier_timestamps(self):
+        content = "您的 OpenAI 验证代码是：012345  2026-12-30 14:28:38\n到期时间：2027-03-11 00:00:00"
+        self.assertEqual(parse_sms(content), {"hasSms": True, "code": "012345", "content": content})
+        for text in ("您的验证代码为：012345", "012345 是您的验证代码", "Your code:012345"):
+            with self.subTest(text=text):
+                self.assertEqual(parse_sms(text)["code"], "012345")
+
+    def test_verification_code_request_ids_and_timestamp_only_text_are_not_codes(self):
+        for text in ("验证代码请求编号 123456", "验证代码查询失败，错误编号 123456", "到期时间：2027-03-11 00:00:00"):
+            with self.subTest(text=text), self.assertRaises(SmsApiError):
+                parse_sms(text)
+
     def test_verification_label_wins_over_order_number_and_timestamp(self):
         cases = [
             ("[2026-06-09 21:35:10] 您的验证码是 654321", "654321"),

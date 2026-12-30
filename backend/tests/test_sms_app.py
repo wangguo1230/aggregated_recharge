@@ -233,6 +233,19 @@ class SmsAppTests(unittest.TestCase):
         summary = self.admin("GET", "/statistics").json()["summary"]
         self.assertEqual((summary["codeRounds"], summary["uniqueCodeCount"], summary["queryErrors"]), (1, 1, 1))
 
+    def test_sms666_openai_chinese_code_is_received_once_without_using_timestamps_as_codes(self):
+        self.real_card = "+15550001111----https://token.sms666.top/api/get_sms?token=example-token"
+        code = self.import_card()
+        content = "您的 OpenAI 验证代码是：012345  2026-12-30 14:28:38\n到期时间：2027-03-11 00:00:00"
+        with patch("askwhy_recharge.app.fetch_sms_text", return_value=content):
+            response = self.client.post("/api/sms/fetch", json={"cardCode": code, "roundId": str(uuid4())}).json()
+            history = self.client.post("/api/sms/fetch", json={"cardCode": code, "roundId": str(uuid4())}).json()
+        self.assertTrue(response["ok"])
+        self.assertEqual((response["code"], response["content"], response["roundOutcome"]), ("012345", content, "code"))
+        self.assertFalse(history["isNew"])
+        summary = self.admin("GET", "/statistics").json()["summary"]
+        self.assertEqual((summary["codeRounds"], summary["uniqueCodeCount"], summary["queryErrors"]), (1, 1, 0))
+
     def test_bad_response_recovery_is_bounded_and_does_not_change_legacy_queries(self):
         code = self.import_card()
         payload = {"cardCode": code, "roundId": str(uuid4())}
