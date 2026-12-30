@@ -74,6 +74,7 @@ export default {
     "previousMessage": "Previously observed message. Still waiting for a new SMS this round.",
     "waitingForCode": "SMS received without a code. Still waiting for the verification code…",
     "statusReceived": "SMS received",
-    "phoneMismatch": "The response does not match this phone number. Verify your redeem code again."
+    "phoneMismatch": "The response does not match this phone number. Verify your redeem code again.",
+    "supplierRetrying": "The supplier returned an unexpected response. Retrying automatically…"
   }
 };

@@ -61,6 +61,7 @@ def begin_round(
 def record_poll(
     session: Session, round_id: UUID, *, parsed: dict | None = None, secret: str,
     error_code: str = "", revoked: bool = False, now: datetime | None = None,
+    retryable_error: bool = False,
 ) -> dict:
     now = _utc(now or datetime.now(timezone.utc))
     row = session.query(SmsReceiveRoundModel).filter_by(id=round_id).populate_existing().with_for_update().one()
@@ -86,6 +87,9 @@ def record_poll(
             outcome = "cancelled"
         elif row.source == "listen" and _utc(row.expires_at) <= now:
             outcome = ("sms" if row.result_hash else "timeout") if not error_code else "error"
+        elif retryable_error and error_code == "SUPPLIER_BAD_RESPONSE" and row.source == "listen" and row.error_count < 3:
+            # 允许同一轮内最多两次恢复机会；错误仍累计，不能延长截止时间或产生成功样本。
+            outcome = "pending"
         else:
             outcome = observation_outcome(
                 has_sms=bool(parsed and parsed.get("hasSms")),
@@ -122,7 +126,7 @@ def finish_round(
         raise SmsRoundError("监听轮次不存在或与兑换码不匹配")
     if row.outcome == "pending":
         if _utc(row.expires_at) <= now:
-            row.outcome = ("sms" if row.result_hash else "timeout") if row.poll_count > row.error_count else "cancelled"
+            row.outcome = ("sms" if row.result_hash else "timeout") if row.poll_count > row.error_count else ("error" if row.error_count else "cancelled")
         elif reason == "cancelled":
             row.outcome = "cancelled"
         # 客户端提前上报 timeout 不作为失败证据；到期后读取统计时再按服务端时钟结算。
@@ -152,6 +156,7 @@ def _number_rows(now: datetime, since: datetime | None = None):
     rounds = SmsReceiveRoundModel
     effective = case(
         (and_(rounds.outcome == "pending", rounds.expires_at <= now, rounds.poll_count > rounds.error_count), case((rounds.result_hash != "", "sms"), else_="timeout")),
+        (and_(rounds.outcome == "pending", rounds.expires_at <= now, rounds.error_count > 0), "error"),
         (and_(rounds.outcome == "pending", rounds.expires_at <= now), "cancelled"),
         else_=rounds.outcome,
     )

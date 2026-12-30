@@ -115,6 +115,70 @@ test('a supplier failure is displayed as a query failure and adds no message', a
   assert.match(h.view.errorMessage.value, /已过期/);
 });
 
+const badResponse = (retryable = true) => Object.assign(new Error('接码供应商响应无法识别，请联系管理员'), {
+  errorCode: 'SUPPLIER_BAD_RESPONSE', retryable,
+});
+
+test('a malformed supplier response retries in the same round and clears its warning after recovery', async t => {
+  const h = harness(t); h.bind(); h.view.startListening();
+  h.fetches[0].reject(badResponse()); await flush();
+  assert.equal(h.view.listening.value, true);
+  assert.equal(h.view.messages.value.length, 0);
+  assert.equal(h.view.errorMessage.value, 'sms.supplierRetrying');
+  assert.equal(h.finishes.length, 0);
+  t.mock.timers.tick(3999); assert.equal(h.fetches.length, 1);
+  t.mock.timers.tick(1); assert.equal(h.fetches[1].roundId, h.fetches[0].roundId);
+  h.fetches[1].resolve(waiting('PHONE_A')); await flush();
+  assert.equal(h.view.errorMessage.value, '');
+  t.mock.timers.tick(4000);
+  h.fetches[2].resolve(message('PHONE_A')); await flush();
+  assert.equal(h.view.latestCode.value, '123456');
+  assert.equal(h.view.listening.value, false);
+});
+
+test('malformed response retries stop after three errors even when waiting responses occur between them', async t => {
+  const h = harness(t); h.bind(); h.view.startListening();
+  for (let i = 0; i < 3; i++) {
+    h.fetches.at(-1).reject(badResponse()); await flush();
+    if (i < 2) {
+      t.mock.timers.tick(4000); h.fetches.at(-1).resolve(waiting('PHONE_A')); await flush();
+      t.mock.timers.tick(4000);
+    }
+  }
+  assert.equal(h.view.listening.value, false);
+  assert.match(h.view.errorMessage.value, /无法识别/);
+  assert.equal(h.view.messages.value.length, 0);
+  t.mock.timers.tick(20000); assert.equal(h.fetches.length, 5);
+});
+
+test('nonretryable bad responses stop immediately', async t => {
+  const h = harness(t); h.bind(); h.view.startListening();
+  h.fetches[0].reject(badResponse(false)); await flush();
+  assert.equal(h.view.listening.value, false);
+  t.mock.timers.tick(4000); assert.equal(h.fetches.length, 1);
+});
+
+test('switching cards during a recovery delay prevents the old retry and resets its error budget', async t => {
+  const h = harness(t); h.bind(); h.view.startListening();
+  h.fetches[0].reject(badResponse()); await flush();
+  h.view.resetAll(); h.bind('SM-CARD-B', 'PHONE_B'); h.view.startListening();
+  h.fetches[1].reject(badResponse()); await flush();
+  t.mock.timers.tick(4000);
+  assert.equal(h.fetches.length, 3);
+  assert.equal(h.fetches[2].code, 'SM-CARD-B');
+  assert.equal(h.view.listening.value, true);
+});
+
+test('a recovery delay cannot extend the original listening deadline', async t => {
+  const h = harness(t); h.bind(); h.view.startListening();
+  t.mock.timers.tick(119000); h.fetches[0].reject(badResponse()); await flush();
+  t.mock.timers.tick(1000);
+  assert.equal(h.view.listening.value, false);
+  assert.equal(h.finishes[0].reason, 'timeout');
+  t.mock.timers.tick(4000); assert.equal(h.fetches.length, 1);
+  assert.equal(h.view.errorMessage.value, '');
+});
+
 test('a response for a different phone is rejected', async t => {
   const h = harness(t); h.bind(); h.view.startListening();
   h.fetches[0].resolve(message('PHONE_B')); await flush();

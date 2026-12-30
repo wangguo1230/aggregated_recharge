@@ -130,8 +130,14 @@ def create_app() -> FastAPI:
             )
             parsed = parse_sms(text, supplier_url=url)
         except SmsApiError as exc:
-            record_poll(session, selected_round, secret=settings.secret_key, error_code=exc.code)
-            return {**_fail(str(exc)), "errorCode": exc.code}
+            observation = record_poll(
+                session, selected_round, secret=settings.secret_key, error_code=exc.code,
+                retryable_error=exc.code == "SUPPLIER_BAD_RESPONSE",
+            )
+            return {
+                **_fail(str(exc)), "errorCode": exc.code,
+                "retryable": exc.code == "SUPPLIER_BAD_RESPONSE" and observation["roundOutcome"] == "pending",
+            }
         # 停用、重发或删除发生在出站请求期间时，旧码不再返回短信。
         available = session.query(SmsCardMappingModel.id).filter(
             SmsCardMappingModel.id == mapping_id,

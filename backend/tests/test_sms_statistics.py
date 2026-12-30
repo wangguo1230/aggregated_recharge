@@ -131,6 +131,29 @@ class SmsStatisticsTests(unittest.TestCase):
         self.assertEqual(summary["uniqueSmsCount"], 2)
         self.assertEqual(summary["uniqueCodeCount"], 1)
 
+    def test_retryable_format_errors_expire_as_errors_without_lowering_number_success_rate(self):
+        round_id = self.begin()
+        result = self.poll(round_id, error_code="SUPPLIER_BAD_RESPONSE", retryable_error=True)
+        self.assertEqual(result["roundOutcome"], "pending")
+        summary = self.statistics(now=NOW + timedelta(seconds=121))["summary"]
+        self.assertEqual((summary["errorRounds"], summary["cancelledRounds"], summary["evaluatedRounds"]), (1, 0, 0))
+        self.assertIsNone(summary["successRate"])
+        with self.sessions() as session:
+            result = finish_round(session, round_id, external_code_hash=code_hash(self.phone()["code"], self.settings.secret_key), reason="timeout", now=NOW + timedelta(seconds=121))
+        self.assertEqual(result, "error")
+
+    def test_recovery_does_not_extend_deadline_or_reset_the_error_budget(self):
+        round_id = self.begin()
+        for _ in range(2):
+            self.assertEqual(self.poll(round_id, error_code="SUPPLIER_BAD_RESPONSE", retryable_error=True)["roundOutcome"], "pending")
+        self.poll(round_id, WAITING)
+        self.assertEqual(self.poll(round_id, error_code="SUPPLIER_BAD_RESPONSE", retryable_error=True)["roundOutcome"], "error")
+        another = self.begin()
+        self.poll(another, error_code="SUPPLIER_BAD_RESPONSE", retryable_error=True)
+        with self.sessions() as session:
+            with self.assertRaises(SmsRoundError):
+                begin_round(session, mapping_id=self.phone()["id"], phone="+15550001111", external_code_hash=code_hash(self.phone()["code"], self.settings.secret_key), round_id=another, now=NOW + timedelta(seconds=120))
+
     def test_ordinary_sms_waits_for_code_and_only_settles_at_deadline(self):
         round_id = self.begin()
         ordinary = self.poll(round_id, sms("【通知】服务开通", ""))

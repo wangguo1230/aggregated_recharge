@@ -39,6 +39,49 @@ class SmsParsingTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(parse_sms(text), {"hasSms": False, "code": "", "content": ""})
 
+    def test_unicode_formatting_and_fullwidth_codes_preserve_original_content(self):
+        for text in (
+            "\u200eG-\u2066012345\u2069 is your Google verification code.",
+            "Ｇ－０１２３４５ 是您的 Google 验证码。",
+            "Your verification code is \u200b012345",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(parse_sms(text), {"hasSms": True, "code": "012345", "content": text})
+        self.assertFalse(parse_sms("\u200e暂无短信")["hasSms"])
+
+    def test_localized_google_templates_require_the_full_verification_phrase(self):
+        for text in (
+            "G-012345 est votre code de validation Google.",
+            "G-012345 es tu código de verificación de Google.",
+            "G-012345 é seu código de verificação do Google.",
+            "G-012345 adalah kode verifikasi Google.",
+            "G-012345 là mã xác minh Google.",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(parse_sms(text)["code"], "012345")
+        for text in ("G-012345 Google request ID", "G-012345 Google", "Google request ID G-012345"):
+            with self.subTest(text=text), self.assertRaises(SmsApiError):
+                parse_sms(text)
+
+    def test_normalization_does_not_turn_error_or_structured_bodies_into_codes(self):
+        for text in (
+            "\u200eError: code 123456", "＜html＞verification code 123456＜/html＞",
+            '｛"code"："123456"｝', "\u200eInvalid token secret-token",
+        ):
+            with self.subTest(text=text), self.assertRaises(SmsApiError):
+                parse_sms(text)
+
+    def test_parse_diagnostics_never_log_body_code_phone_or_url(self):
+        text = "Google request 012345 +15550001111 https://sms.invalid/?token=secret-token \u200e"
+        with self.assertLogs("askwhy_recharge.sms_client", level="WARNING") as logs:
+            with self.assertRaises(SmsApiError):
+                parse_sms(text, supplier_url="https://sms.invalid/?token=secret-token")
+        output = "\n".join(logs.output)
+        for secret in (text, "012345", "15550001111", "sms.invalid", "secret-token"):
+            self.assertNotIn(secret, output)
+        self.assertIn("google=True", output)
+        self.assertIn("format_marks=True", output)
+
     def test_supplier_errors_and_unknown_bodies_are_rejected(self):
         for text, code in [
             ("号码已过期，请续费", "SUPPLIER_EXPIRED"),

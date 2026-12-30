@@ -216,6 +216,36 @@ class SmsAppTests(unittest.TestCase):
         self.assertNotIn("content", result)
         self.assertNotIn("secret-token", str(result))
 
+    def test_bad_response_can_recover_in_the_same_round_without_false_sms_or_success(self):
+        code = self.import_card()
+        payload = {"cardCode": code, "roundId": str(uuid4())}
+        with patch("askwhy_recharge.app.fetch_sms_text", side_effect=["upstream request id 123456", "暂无短信", "G-012345 est votre code de validation Google."]):
+            failed = self.client.post("/api/sms/fetch", json=payload).json()
+            self.assertFalse(failed["ok"])
+            self.assertTrue(failed["retryable"])
+            summary = self.admin("GET", "/statistics").json()["summary"]
+            self.assertEqual((summary["uniqueSmsCount"], summary["evaluatedRounds"], summary["queryErrors"]), (0, 0, 1))
+            waiting = self.client.post("/api/sms/fetch", json=payload).json()
+            self.assertTrue(waiting["ok"])
+            self.assertFalse(waiting["hasSms"])
+            received = self.client.post("/api/sms/fetch", json=payload).json()
+        self.assertEqual((received["ok"], received["code"], received["roundOutcome"]), (True, "012345", "code"))
+        summary = self.admin("GET", "/statistics").json()["summary"]
+        self.assertEqual((summary["codeRounds"], summary["uniqueCodeCount"], summary["queryErrors"]), (1, 1, 1))
+
+    def test_bad_response_recovery_is_bounded_and_does_not_change_legacy_queries(self):
+        code = self.import_card()
+        payload = {"cardCode": code, "roundId": str(uuid4())}
+        with patch("askwhy_recharge.app.fetch_sms_text", return_value="upstream request id 123456") as fetch:
+            results = [self.client.post("/api/sms/fetch", json=payload).json() for _ in range(3)]
+            self.assertEqual([r["retryable"] for r in results], [True, True, False])
+            self.assertFalse(self.client.post("/api/sms/fetch", json=payload).json()["ok"])
+            self.assertEqual(fetch.call_count, 3)
+            legacy = self.client.post("/api/sms/fetch", json={"cardCode": code}).json()
+            self.assertFalse(legacy["retryable"])
+        summary = self.admin("GET", "/statistics").json()["summary"]
+        self.assertEqual((summary["errorRounds"], summary["evaluatedRounds"], summary["uniqueSmsCount"]), (1, 0, 0))
+
     def test_fetch_releases_its_transaction_and_rechecks_revocation(self):
         code = self.import_card()
         active_session = self.sessions()

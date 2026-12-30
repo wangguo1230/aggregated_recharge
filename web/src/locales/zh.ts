@@ -74,6 +74,7 @@ export default {
     "previousMessage": "已记录的历史短信，本轮继续等待新短信",
     "waitingForCode": "已收到普通短信，继续等待验证码…",
     "statusReceived": "已收到短信",
-    "phoneMismatch": "短信响应与当前手机号不符，请重新校验兑换码"
+    "phoneMismatch": "短信响应与当前手机号不符，请重新校验兑换码",
+    "supplierRetrying": "供应商响应暂时异常，正在自动重试…"
   }
 };

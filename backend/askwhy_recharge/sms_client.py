@@ -18,6 +18,7 @@ import logging
 import re
 import socket
 import time
+import unicodedata
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -70,6 +71,14 @@ _LABEL_AFTER_CODE = re.compile(
     _CODE_VALUE + r"\s*(?:is\s+your|[为是](?:您|你)?的?)\s*(?:Google\s*)?" + _CODE_LABEL, re.IGNORECASE,
 )
 _BARE_CODE = re.compile(r"[0-9]{4,8}")
+# 展示和去重仍使用原文；仅在识别时统一全角字符并移除短信常见的方向/零宽标记。
+_SMS_FORMAT_MARKS = dict.fromkeys(map(ord, "\u200b\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069\ufeff"))
+_GOOGLE_LOCALIZED_CODE = re.compile(
+    r"^G-([0-9]{6})(?![A-Za-z0-9/:-])\s+(?:"
+    r"(?:est votre|es tu|es su|é seu|é o seu)\s+(?:code|código)\s+(?:de\s+)?(?:validation|vérification|verificación|verificação)\s+(?:d[eo]\s+)?Google\b|"
+    r"(?:adalah kode verifikasi|là mã xác minh)\s+Google\b"
+    r")", re.IGNORECASE,
+)
 
 
 class SmsApiError(RuntimeError):
@@ -267,9 +276,24 @@ def fetch_sms_text(
 
 
 def parse_sms(text: str, *, now: datetime | None = None, supplier_url: str = "") -> dict:
-    if supplier_url and _is_sms8_url(supplier_url):
-        return _parse_sms8(text, now=now)
-    return _parse_text_sms(text, now=now)
+    sms8 = bool(supplier_url and _is_sms8_url(supplier_url))
+    try:
+        if sms8:
+            return _parse_sms8(text, now=now)
+        return _parse_text_sms(text, now=now)
+    except SmsApiError as exc:
+        if exc.code == "SUPPLIER_BAD_RESPONSE":
+            # 仅记录结构特征；不保存短信、验证码、手机号、URL 或供应商 token。
+            sample = str(text or "")[:_MAX_TEXT_LENGTH + 1]
+            logger.warning(
+                "接码响应无法解析 adapter=%s length=%s html=%s structured=%s google=%s label=%s format_marks=%s",
+                "sms8" if sms8 else "text", len(sample), bool(_HTML_PATTERN.search(sample)),
+                sample.lstrip("\ufeff \r\n\t").startswith(("{", "[")),
+                bool(re.search(r"\bGoogle\b", sample, re.IGNORECASE)),
+                bool(re.search(_CODE_LABEL, sample, re.IGNORECASE)),
+                any(ord(char) in _SMS_FORMAT_MARKS for char in sample),
+            )
+        raise
 
 
 def _parse_supplier_time(value: str) -> datetime:
@@ -326,10 +350,13 @@ def _parse_text_sms(text: str, *, now: datetime | None = None, allow_unsigned: b
     empty = {"hasSms": False, "code": "", "content": ""}
     if not content:
         return empty
-    if len(content) > _MAX_TEXT_LENGTH or _HTML_PATTERN.search(content):
+    matching_text = unicodedata.normalize("NFKC", content).translate(_SMS_FORMAT_MARKS)
+    if not matching_text.strip():
+        return empty
+    if len(content) > _MAX_TEXT_LENGTH or _HTML_PATTERN.search(matching_text):
         raise SmsApiError("接码供应商返回了非短信响应，请稍后重试", "SUPPLIER_BAD_RESPONSE")
     try:
-        structured = json.loads(content)
+        structured = json.loads(matching_text)
     except (ValueError, TypeError):
         pass
     else:
@@ -338,7 +365,7 @@ def _parse_text_sms(text: str, *, now: datetime | None = None, allow_unsigned: b
 
     status_text = re.sub(
         r"^(?:【[^】\r\n]+】|\[\d{4}-\d{2}-\d{2}[T ][\d:.+ -]+\]|\[(?:error|错误|失败)\])\s*",
-        "", content, flags=re.IGNORECASE,
+        "", matching_text, flags=re.IGNORECASE,
     )
     if _EXPIRED_PATTERN.search(status_text):
         raise SmsApiError("接码号码已过期，请联系管理员", "SUPPLIER_EXPIRED")
@@ -363,13 +390,13 @@ def _parse_text_sms(text: str, *, now: datetime | None = None, allow_unsigned: b
         return empty
 
     code = ""
-    for pattern in (_LABEL_BEFORE_CODE, _LABEL_AFTER_CODE):
-        match = pattern.search(content)
+    for pattern in (_LABEL_BEFORE_CODE, _LABEL_AFTER_CODE, _GOOGLE_LOCALIZED_CODE):
+        match = pattern.search(matching_text)
         if match and any(char.isdigit() for char in match.group(1)):
             code = match.group(1)
             break
-    if not code and _BARE_CODE.fullmatch(content) and any(char.isdigit() for char in content):
-        code = content
+    if not code and _BARE_CODE.fullmatch(matching_text):
+        code = matching_text
 
     # 带短信签名或供应商时间戳的非验证码短信可以展示，但不猜测其中的数字。
     has_sms_format = bool(re.match(r"^(?:【[^】\r\n]+】|\[\d{4}-\d{2}-\d{2}[T ])", content))

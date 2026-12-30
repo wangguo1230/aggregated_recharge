@@ -20,12 +20,16 @@ export interface SmsFetchResult {
 interface BaseResult {
   ok: boolean;
   message?: string;
+  errorCode?: string;
+  retryable?: boolean;
 }
 
 // 后端业务失败时返回 HTTP 200 + ok:false，这里统一转成异常。
 function unwrap<T extends BaseResult>(data: T): T {
   if (!data?.ok) {
-    throw new Error(data?.message || '请求失败');
+    throw Object.assign(new Error(data?.message || '请求失败'), {
+      errorCode: data?.errorCode, retryable: data?.retryable === true,
+    });
   }
   return data;
 }

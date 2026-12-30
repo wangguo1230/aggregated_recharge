@@ -69,7 +69,7 @@
 
         <!-- Step 2: 接收短信 -->
         <div v-else class="submit-review">
-          <el-alert v-if="errorMessage" :title="errorMessage" type="error" :closable="false" show-icon />
+          <el-alert v-if="errorMessage" :title="errorMessage" :type="listening ? 'warning' : 'error'" :closable="false" show-icon />
           <div class="review-grid">
             <div>
               <span>{{ t('sms.phone') }}</span>
@@ -147,6 +147,7 @@ interface SmsMessage {
 // 上一次查询结束后再等待 POLL_INTERVAL，整个监听受实际截止时间限制。
 const POLL_INTERVAL = 4000;
 const WAIT_SECONDS = 120;
+const MAX_RESPONSE_FAILURES = 3;
 
 const cardCode = ref('');
 const card = ref<SmsCard | null>(null);
@@ -167,6 +168,7 @@ let pollController: AbortController | undefined;
 let roundId = 0;
 let deadline = 0;
 let activeRound: { id: string; code: string } | undefined;
+let responseFailures = 0;
 
 const activeStep = computed(() => currentStep.value);
 const latestCode = computed(() => messages.value[0]?.historical ? '' : messages.value[0]?.code || '');
@@ -251,6 +253,7 @@ async function pollOnce(id: number, code: string) {
     updateCountdown();
     if (!isCurrentRound(id, code)) return;
     if (result.phone !== card.value?.phone) throw new Error(t('sms.phoneMismatch'));
+    errorMessage.value = '';
     const content = result.content.trim();
     // 普通短信只展示；只有新的验证码才结束监听。
     if (result.hasSms && content && !seen.has(content)) {
@@ -270,6 +273,15 @@ async function pollOnce(id: number, code: string) {
     }
   } catch (error) {
     if (!isCurrentRound(id, code) || controller.signal.aborted) return;
+    // 格式异常不是短信，也不立即终止整轮；只在原轮次、原截止时间内串行重试。
+    const failure = error as Error & { errorCode?: string; retryable?: boolean };
+    if (failure.errorCode === 'SUPPLIER_BAD_RESPONSE' && failure.retryable === true) {
+      responseFailures += 1;
+      if (responseFailures < MAX_RESPONSE_FAILURES) {
+        errorMessage.value = t('sms.supplierRetrying');
+        return;
+      }
+    }
     errorMessage.value = (error as Error).message;
     stopListening();
     ElMessage.error(errorMessage.value);
@@ -287,6 +299,7 @@ function startListening() {
   const id = ++roundId;
   activeRound = { id: createSmsRoundId(), code };
   errorMessage.value = '';
+  responseFailures = 0;
   listening.value = true;
   deadline = Date.now() + WAIT_SECONDS * 1000;
   countdown.value = WAIT_SECONDS;
@@ -295,6 +308,7 @@ function startListening() {
 }
 
 function stopListening(reason: 'cancelled' | 'timeout' = 'cancelled') {
+  if (errorMessage.value === t('sms.supplierRetrying')) errorMessage.value = '';
   if (activeRound) {
     const round = activeRound;
     activeRound = undefined;

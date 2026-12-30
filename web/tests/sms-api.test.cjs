@@ -5,12 +5,12 @@ const test = require('node:test');
 const vm = require('node:vm');
 const ts = require('typescript');
 
-function harness() {
+function harness(payload) {
   const posts = [], finishes = [];
   const context = vm.createContext({
     exports: {},
     require: () => ({ createApiClient: () => ({ post: async (...args) => {
-      posts.push(args); return { data: { ok: true, phone: 'PHONE_A', hasSms: true, code: '123456', content: '验证码 123456', isNew: false } };
+      posts.push(args); return { data: payload || { ok: true, phone: 'PHONE_A', hasSms: true, code: '123456', content: '验证码 123456', isNew: false } };
     } }) }),
     fetch: async (...args) => { finishes.push(args); },
     crypto: { getRandomValues(bytes) { bytes.fill(1); return bytes; } },
@@ -39,4 +39,16 @@ test('finish uses keepalive and sends only the bound code, round and reason', as
   assert.equal(h.finishes[0][0], '/api/sms/round/finish');
   assert.equal(h.finishes[0][1].keepalive, true);
   assert.deepEqual(JSON.parse(h.finishes[0][1].body), { cardCode: 'SM-CARD-A', roundId: 'round-id', reason: 'timeout' });
+});
+
+test('business failures preserve the server error code and explicit retry permission', async () => {
+  for (const retryable of [true, false, undefined, 'true']) {
+    const h = harness({ ok: false, message: 'supplier error', errorCode: 'SUPPLIER_BAD_RESPONSE', retryable });
+    await assert.rejects(h.api.fetchSms('SM-CARD-A'), error => {
+      assert.equal(error.message, 'supplier error');
+      assert.equal(error.errorCode, 'SUPPLIER_BAD_RESPONSE');
+      assert.equal(error.retryable, retryable === true);
+      return true;
+    });
+  }
 });
